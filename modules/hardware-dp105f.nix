@@ -18,11 +18,99 @@ let
   # microSD card. The shared storage module defaults to the first partition
   # of this device for /data and repart.
   sd = "/dev/mmcblk0";
+
+  kernelConfig = import ./kernel-config.nix { inherit lib; };
+
+  # RK3326 drivers on top of the shared Rockchip layer, in the CM3 style:
+  # forcing keeps boot-critical hardware built in if the upstream defconfig
+  # changes. Display, touch, WiFi and PMIC/backlight symbols live in their
+  # own fragments further down, one per hardware component.
+  dp105fKernelConfig = with lib.kernel; {
+    # dw-mmc storage is in the shared Rockchip layer; the IO voltage
+    # domains and power domains are board-level (CM3 forces them too).
+    ROCKCHIP_IODOMAIN = lib.mkForce yes;
+    ROCKCHIP_PM_DOMAINS = lib.mkForce yes;
+
+    # I2C0 carries the PMIC, I2C1 the bridge, touch and sensors.
+    I2C_RK3X = lib.mkForce yes;
+    GPIO_ROCKCHIP = lib.mkForce yes;
+
+    # U-Boot starts the watchdog (nix/uboot-dp105f.nix); the watchdog core
+    # must feed it from driver probe until systemd opens it.
+    WATCHDOG_HANDLE_BOOT_ENABLED = lib.mkForce yes;
+
+    # USB: DWC2 in dual-role mode on the OTG port (UMS recovery in
+    # U-Boot, host for peripherals under Linux) and the EHCI/OHCI host
+    # controller on the USB-A port, both on the Inno USB2 PHY.
+    USB_DWC2 = lib.mkForce yes;
+    USB_DWC2_DUAL_ROLE = lib.mkForce yes;
+    USB_EHCI_HCD = lib.mkForce yes;
+    USB_EHCI_HCD_PLATFORM = lib.mkForce yes;
+    USB_OHCI_HCD = lib.mkForce yes;
+    USB_OHCI_HCD_PLATFORM = lib.mkForce yes;
+    PHY_ROCKCHIP_INNO_USB2 = lib.mkForce yes;
+
+    # Planned expansion headroom, deliberately not built into the image:
+    # a USB camera/microphone must be plug-and-play later, so uvcvideo
+    # and snd-usb-audio are built as modules (udev loads them by
+    # modalias when a device appears). The camera Robert plans to use
+    # is an ESP32-class network module, which needs nothing here.
+    MEDIA_SUPPORT = lib.mkForce yes;
+    MEDIA_CAMERA_SUPPORT = lib.mkForce yes;
+    MEDIA_USB_SUPPORT = lib.mkForce yes;
+    USB_VIDEO_CLASS = lib.mkForce module;
+    SND_USB_AUDIO = lib.mkForce module;
+
+    # Audio: the CS4344 playback path on I2S0 (playback only; the board
+    # has no microphone or capture path populated). I2S capture and the
+    # PDM controller stay available for the planned raw I2S MEMS
+    # microphone pair and I2S amplifier: the Rockchip I2S driver does
+    # capture as-is, and the PDM driver is a module so the option is
+    # not foreclosed.
+    SND_SOC_ROCKCHIP_I2S = lib.mkForce yes;
+    SND_SOC_ROCKCHIP_PDM = lib.mkForce module;
+    SND_SOC_CS4344 = lib.mkForce yes;
+
+    # Thermal and CPU frequency scaling.
+    ROCKCHIP_THERMAL = lib.mkForce yes;
+    CPUFREQ_DT = lib.mkForce yes;
+    ARM_ROCKCHIP_CPUFREQ = lib.mkForce yes;
+
+    # Sensors: the MC3230 accelerometer has a mainline IIO driver. The
+    # STK3410 ambient light sensor in the device tree has none yet (the
+    # stk3310 family driver rejects its chip ID), so there is no symbol
+    # to enable for it here.
+    IIO = lib.mkForce yes;
+    MC3230 = lib.mkForce yes;
+  };
 in
 {
   imports = [ ./hardware-rockchip.nix ];
 
   atomixos.board = "dp105f";
+
+  # Same stripped mainline kernel as the other boards, plus the DP105F
+  # fragments. The fragments merge in component order: core (above),
+  # then display, touch, WiFi and power fragments added below by their
+  # own changes.
+  boot.kernelPackages = pkgs.linuxPackagesFor (
+    pkgs.linux_latest.override {
+      enableCommonConfig = false;
+      autoModules = false;
+      ignoreConfigErrors = true;
+    }
+  );
+  boot.kernelPatches = [
+    {
+      name = "dp105f-stripped";
+      patch = null;
+      structuredExtraConfig =
+        kernelConfig.baseKernelConfig
+        // kernelConfig.optionalKernelConfig
+        // kernelConfig.rockchipKernelConfig
+        // dp105fKernelConfig;
+    }
+  ];
 
   hardware.deviceTree = {
     enable = true;
