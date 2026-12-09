@@ -1,6 +1,10 @@
 [default]
 extend-ignore-re = ["[0-9a-f]{7,40}"]
 
+[default.extend-identifiers]
+# Linux kernel macro for module parameter descriptions.
+MODULE_PARM_DESC = "MODULE_PARM_DESC"
+
 [default.extend-words]
 # nftables input interface shorthand — not a typo of "if"
 iif = "iif"

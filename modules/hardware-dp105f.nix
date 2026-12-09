@@ -83,6 +83,20 @@ let
     IIO = lib.mkForce yes;
     MC3230 = lib.mkForce yes;
   };
+
+  # Display: the frame is a kiosk, so unlike the gateway boards it needs
+  # the DRM stack the base config forces off. DSI out of the VOP through
+  # the LT8911EXB bridge (driver patched in below) to the LVDS panel,
+  # plus Panfrost for the Mali GPU.
+  dp105fDisplayKernelConfig = with lib.kernel; {
+    DRM = lib.mkForce yes;
+    DRM_ROCKCHIP = lib.mkForce yes;
+    DRM_DW_MIPI_DSI = lib.mkForce yes;
+    DRM_PANEL_SIMPLE = lib.mkForce yes;
+    DRM_LONTIUM_LT8911EXB = lib.mkForce yes;
+    DRM_PANFROST = lib.mkForce yes;
+    BACKLIGHT_CLASS_DEVICE = lib.mkForce yes;
+  };
 in
 {
   imports = [ ./hardware-rockchip.nix ];
@@ -108,7 +122,15 @@ in
         kernelConfig.baseKernelConfig
         // kernelConfig.optionalKernelConfig
         // kernelConfig.rockchipKernelConfig
-        // dp105fKernelConfig;
+        // dp105fKernelConfig
+        // dp105fDisplayKernelConfig;
+    }
+    {
+      # Lontium LT8911EXB DSI bridge driver, written by the framarchy
+      # project for this board family (no mainline driver exists) and
+      # carried here unchanged apart from the filename.
+      name = "lt8911exb-bridge";
+      patch = ../nix/patches/kernel-lt8911exb-bridge.patch;
     }
   ];
 
