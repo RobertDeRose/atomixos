@@ -26,6 +26,7 @@ in
     type = lib.types.enum [
       "rock64"
       "cm3"
+      "dp105f"
     ];
     default = "rock64";
     description = "Board-specific U-Boot environment tools and hardware integration.";

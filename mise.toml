@@ -133,7 +133,7 @@ limactl start "${usage_vm}" 2>/dev/null || true
 description = "Build squashfs rootfs"
 usage = """
 flag "--board <board>" help="Target board" required=#true {
-  choices "rock64" "cm3"
+  choices "rock64" "cm3" "dp105f"
 }
 flag "--lima" help="Build inside a Lima VM"
 flag "--vm <name>" help="Lima VM instance name" default="default"
@@ -154,7 +154,7 @@ fi
 description = "Build signed RAUC bundle"
 usage = """
 flag "--board <board>" help="Target board" required=#true {
-  choices "rock64" "cm3"
+  choices "rock64" "cm3" "dp105f"
 }
 flag "--lima" help="Build inside a Lima VM"
 flag "--vm <name>" help="Lima VM instance name" default="default"
@@ -175,7 +175,7 @@ fi
 description = "Build U-Boot boot script"
 usage = """
 flag "--board <board>" help="Target board" required=#true {
-  choices "rock64" "cm3"
+  choices "rock64" "cm3" "dp105f"
 }
 flag "--lima" help="Build inside a Lima VM"
 flag "--vm <name>" help="Lima VM instance name" default="default"
@@ -280,7 +280,7 @@ exec "$host_runner"
 description = "Build every artifact for a board into .gcroots/<board>/current, keeping the previous build"
 usage = """
 flag "--board <board>" help="Target board" required=#true {
-  choices "rock64" "cm3"
+  choices "rock64" "cm3" "dp105f"
 }
 flag "--lima" help="Build inside a Lima VM"
 flag "--vm <name>" help="Lima VM instance name" default="default"

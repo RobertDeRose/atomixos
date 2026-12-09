@@ -28,13 +28,13 @@ IMAGE_PATH="${usage_image:-}"
 if [ -z "$IMAGE_PATH" ]; then
 	if [ -z "$BOARD" ]; then
 		built=()
-		for candidate_board in rock64 cm3; do
+		for candidate_board in rock64 cm3 dp105f; do
 			if board_image "$candidate_board" >/dev/null; then
 				built+=("$candidate_board")
 			fi
 		done
 		if [ ${#built[@]} -ne 1 ]; then
-			echo "ERROR: choose a board with --board rock64|cm3, or pass --image <path>." >&2
+			echo "ERROR: choose a board with --board rock64|cm3|dp105f, or pass --image <path>." >&2
 			if [ ${#built[@]} -gt 1 ]; then
 				echo "Builds exist for: ${built[*]}" >&2
 			else
@@ -46,7 +46,7 @@ if [ -z "$IMAGE_PATH" ]; then
 		echo "Using the only built board: $BOARD"
 	fi
 	case "$BOARD" in
-	rock64 | cm3) ;;
+	dp105f | rock64 | cm3) ;;
 	*)
 		echo "ERROR: unsupported board '$BOARD' (expected rock64 or cm3)" >&2
 		exit 1

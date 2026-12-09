@@ -7,9 +7,9 @@ REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 # Never guess the board: a ROCK64 image on a CM3 (or the reverse) writes the wrong bootloader.
 BOARD=${usage_board:-}
 case "$BOARD" in
-rock64 | cm3) ;;
+dp105f | rock64 | cm3) ;;
 "")
-	echo "ERROR: choose a board with --board rock64|cm3" >&2
+	echo "ERROR: choose a board with --board rock64|cm3|dp105f" >&2
 	exit 1
 	;;
 *)
