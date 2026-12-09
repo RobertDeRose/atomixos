@@ -104,6 +104,21 @@ let
   dp105fTouchKernelConfig = with lib.kernel; {
     TOUCHSCREEN_SILEAD = lib.mkForce yes;
   };
+
+  # Power: RK805 PMIC (MFD, regulators, clock outputs for the SDIO
+  # pwrseq, power key), both RTC candidates, and the PWM backlight.
+  # The base config forces RTC_DRV_HYM8563 off; this board has the
+  # chip populated, so turn it back on.
+  dp105fPowerKernelConfig = with lib.kernel; {
+    MFD_RK808 = lib.mkForce yes;
+    REGULATOR_RK808 = lib.mkForce yes;
+    COMMON_CLK_RK808 = lib.mkForce yes;
+    INPUT_RK805_PWRKEY = lib.mkForce yes;
+    RTC_DRV_HYM8563 = lib.mkForce yes;
+    PWM = lib.mkForce yes;
+    PWM_ROCKCHIP = lib.mkForce yes;
+    BACKLIGHT_PWM = lib.mkForce yes;
+  };
 in
 {
   imports = [ ./hardware-rockchip.nix ];
@@ -139,7 +154,8 @@ in
         // kernelConfig.rockchipKernelConfig
         // dp105fKernelConfig
         // dp105fDisplayKernelConfig
-        // dp105fTouchKernelConfig;
+        // dp105fTouchKernelConfig
+        // dp105fPowerKernelConfig;
     }
     {
       # Lontium LT8911EXB DSI bridge driver, written by the framarchy
@@ -225,8 +241,21 @@ in
   # fw_printenv/fw_setenv for the FAT environment file (config.atomixos
   # .ubootEnvTools, from this board's U-Boot package), plus i2c-tools for
   # bring-up debugging (touch controller, PMIC and sensors share I2C1).
+  # Brightness must be user-adjustable at runtime, not fixed: the
+  # device tree carries the stock 256-step table (default 200), these
+  # rules make the backlight's brightness controls writable by the
+  # video group (the kiosk user is in it), and brightnessctl is the
+  # userspace control. The dashboard, Home Assistant or a
+  # night-dimming schedule can then set brightness over
+  # /sys/class/backlight without root.
+  services.udev.extraRules = ''
+    ACTION=="add", SUBSYSTEM=="backlight", KERNEL=="backlight", RUN+="${pkgs.coreutils}/bin/chgrp video /sys/class/backlight/backlight/brightness /sys/class/backlight/backlight/bl_power"
+    ACTION=="add", SUBSYSTEM=="backlight", KERNEL=="backlight", RUN+="${pkgs.coreutils}/bin/chmod g+w /sys/class/backlight/backlight/brightness /sys/class/backlight/backlight/bl_power"
+  '';
+
   environment.systemPackages = [
     config.atomixos.ubootEnvTools
     pkgs.i2c-tools
+    pkgs.brightnessctl
   ];
 }
