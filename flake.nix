@@ -110,6 +110,19 @@
             ramdiskAddr = ""; # keep RK3568 U-Boot defaults (kernel 0x02000000, initrd 0x12180000)
           };
         };
+        # C-Link CL-RK3326-DP105F (Pastigio FRAME156). The U-Boot package is
+        # chain-loaded by the stock firmware, and the flashable image is a
+        # microSD image, not an eMMC image: both get their own builders.
+        dp105f = {
+          nixosConfig = self.nixosConfigurations.dp105f.config;
+          uboot = pkgs.callPackage ./nix/uboot-dp105f.nix { };
+          image = ./nix/image-dp105f.nix;
+          bootScript = {
+            bootargsBase = "console=ttyS2,1500000 earlycon=uart8250,mmio32,0xff160000 loglevel=7 rootwait";
+            recoveryButtonPin = ""; # the frame's buttons are PMIC/ADC keys, not a boot-script GPIO
+            ramdiskAddr = ""; # keep PX30 U-Boot defaults (proven on this SoC by the chain-load port)
+          };
+        };
       };
 
       # One board's artifact chain as a single derivation: building it links the
@@ -121,6 +134,8 @@
           nixosConfig,
           uboot,
           bootScript,
+          # Boards with a non-eMMC boot chain override the image builder.
+          image ? ./nix/image.nix,
         }:
         let
           # U-Boot env tools from the same source/version as the bootloader, to
@@ -157,8 +172,8 @@
               signingCert = ./certs/dev.signing.cert.pem;
               signingKeyPath = ./certs/dev.signing.key.pem;
             };
-            # Flashable eMMC disk image.
-            image = pkgs.callPackage ./nix/image.nix {
+            # Flashable disk image (builder overridable per board).
+            image = pkgs.callPackage image {
               inherit
                 nixosConfig
                 bootPartition
@@ -251,6 +266,24 @@
         };
       };
 
+      nixosConfigurations.dp105f = nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [
+          overlayModule
+          ./modules/base.nix
+          ./modules/build-configuration.nix
+          ./modules/hardware-dp105f.nix
+        ];
+        specialArgs = {
+          inherit
+            self
+            developmentMode
+            effectiveBuildConfig
+            nixstasis
+            ;
+        };
+      };
+
       nixosConfigurations.cm3 = nixpkgs.lib.nixosSystem {
         inherit system;
         modules = [
@@ -309,7 +342,7 @@
 
       # ── Package outputs ────────────────────────────────────────────────────
 
-      # One package per board (rock64, cm3); see mkBoardPackages.
+      # One package per board (rock64, cm3, dp105f); see mkBoardPackages.
       packages.${system} = builtins.mapAttrs mkBoardPackages boards;
 
       # Expose aarch64-linux packages on aarch64-darwin so `nix build .#cm3`

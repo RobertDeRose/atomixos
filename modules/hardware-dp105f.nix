@@ -77,7 +77,10 @@ in
   atomixos.wanLinkMatch.Path = "platform-ff380000.mmc";
 
   # The SoC DesignWare watchdog (ff1a0000), like the other Rockchip boards.
+  # The chain-loaded U-Boot starts it before the kernel (see
+  # nix/uboot-dp105f.nix), so the os-verification contract holds.
   atomixos.watchdog.device = "/dev/watchdog-internal";
+  atomixos.watchdog.bootloaderStarted = true;
   services.udev.extraRules = ''
     SUBSYSTEM=="watchdog", KERNEL=="watchdog*", KERNELS=="ff1a0000.watchdog", SYMLINK+="watchdog-internal"
   '';
