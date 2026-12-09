@@ -273,6 +273,7 @@
           ./modules/base.nix
           ./modules/build-configuration.nix
           ./modules/hardware-dp105f.nix
+          ./modules/kiosk-dp105f.nix
         ];
         specialArgs = {
           inherit
@@ -343,7 +344,22 @@
       # ── Package outputs ────────────────────────────────────────────────────
 
       # One package per board (rock64, cm3, dp105f); see mkBoardPackages.
-      packages.${system} = builtins.mapAttrs mkBoardPackages boards;
+      packages.${system} =
+        let
+          boardPackages = builtins.mapAttrs mkBoardPackages boards;
+        in
+        boardPackages
+        // {
+          # The DP105F set also carries the chain-load boot image, which
+          # has no counterpart on the eMMC boards (it is written to the
+          # stock boot partition, not to the AtomixOS image).
+          dp105f = boardPackages.dp105f // {
+            chainload = pkgs.callPackage ./nix/chainload-dp105f.nix {
+              uboot = boardPackages.dp105f.uboot;
+              stockBootImage = ./firmware/dp105f/boot.img;
+            };
+          };
+        };
 
       # Expose aarch64-linux packages on aarch64-darwin so `nix build .#cm3`
       # works from macOS. Nix delegates the actual build to the linux-builder
@@ -416,6 +432,7 @@
           allTests = raucTests // netTests;
           evalChecks = {
             cm3-board = import ./nix/tests/cm3-board.nix netTestArgs;
+            dp105f-board = import ./nix/tests/dp105f-board.nix netTestArgs;
             boot-script = import ./nix/tests/boot-script.nix netTestArgs;
             boot-partition-size = import ./nix/tests/boot-partition-size.nix netTestArgs;
             uboot-scripts = import ./nix/tests/uboot-scripts.nix netTestArgs;
@@ -447,6 +464,7 @@
           };
           darwinTests = {
             cm3-board = import ./nix/tests/cm3-board.nix darwinNetTestArgs;
+            dp105f-board = import ./nix/tests/dp105f-board.nix darwinNetTestArgs;
             boot-partition-size = import ./nix/tests/boot-partition-size.nix darwinNetTestArgs;
             uboot-scripts = import ./nix/tests/uboot-scripts.nix darwinNetTestArgs;
             device-tree-overlay = import ./nix/tests/device-tree-overlay.nix darwinNetTestArgs;

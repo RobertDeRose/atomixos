@@ -17,11 +17,13 @@ tasks add an ignored local overlay through `scripts/nix-with-build-config.sh` (s
 |--------------------------------------|------------------------------------------------------------------------------|
 | `nixosConfigurations.rock64`         | Rock64 hardware system (RK3328, eMMC, all service modules)                   |
 | `nixosConfigurations.cm3`            | Radxa CM3 on the CM3 IO Board (RK3566, eMMC, all service modules)            |
+| `nixosConfigurations.dp105f`         | CL-RK3326-DP105F frame (RK3326, microSD, service modules plus kiosk session) |
 | `nixosConfigurations.rock64-qemu`    | QEMU aarch64-virt testing target (virtio devices, custom RAUC backend)       |
 | `nixosConfigurations.bundle-test-vm` | Interactive QEMU target for testing provisioning bundles and forwarded ports |
 
 Each configuration combines the `overlayModule`, `modules/base.nix`, `modules/build-configuration.nix`, and one
-hardware module: `modules/hardware-rock64.nix` for `rock64`, `modules/hardware-cm3.nix` for `cm3`, and
+hardware module: `modules/hardware-rock64.nix` for `rock64`, `modules/hardware-cm3.nix` for `cm3`,
+`modules/hardware-dp105f.nix` plus `modules/kiosk-dp105f.nix` for `dp105f`, and
 `modules/hardware-qemu.nix` for both VM targets.
 `bundle-test-vm` also adds the NixOS `qemu-vm.nix` module, VM resources, serial autologin, and forwarded service ports.
 
@@ -30,9 +32,12 @@ hardware module: `modules/hardware-rock64.nix` for `rock64`, `modules/hardware-c
 All packages target `aarch64-linux`. `packages.aarch64-darwin` is an alias of the same `aarch64-linux` set, so
 `nix build .#<board>` works from macOS when a Linux builder is configured.
 
-There is one package per board: `packages.aarch64-linux.rock64` and `packages.aarch64-linux.cm3`. Building it (for
+There is one package per board: `packages.aarch64-linux.rock64`, `packages.aarch64-linux.cm3` and
+`packages.aarch64-linux.dp105f`. Building it (for
 example `nix build .#cm3`) links the shipped artifacts (`image`, `rauc-bundle`, `uboot`, `uboot-env-tools`,
-`boot-script`) into their own subdirectories of `result/`. Every artifact, including the intermediate `squashfs` and
+`boot-script`) into their own subdirectories of `result/`. The DP105F set also carries a board-specific
+`chainload` artifact (the Android boot image for the stock boot partition); its `image` is a microSD image with
+no bootloader written. Every artifact, including the intermediate `squashfs` and
 `boot-partition` that are already inside the image and bundle, is also an attribute of the board package, so it can be
 built alone, for example `nix build .#cm3.image`.
 

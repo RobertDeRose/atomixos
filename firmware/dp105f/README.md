@@ -7,17 +7,23 @@ of a DP105F unit (the blobs are identical across units of the same
 model). `nix/dp105f-firmware.nix` installs them and fails the build with
 a clear message when one is missing.
 
-| File | Installed as | Source |
-| --- | --- | --- |
-| `gsl3676-frame156.fw` | `lib/firmware/silead/gsl3676-frame156.fw` | Extracted from the stock kernel (below) |
-| `rk915_fw.bin` | `lib/firmware/rk915_fw.bin` | Stock `/vendor/etc/firmware/rk915_fw.bin` |
-| `rk915_patch.bin` | `lib/firmware/rk915_patch.bin` | Stock `/vendor/etc/firmware/rk915_patch.bin` |
+| File                  | Installed as                                  | Source                                       |
+|-----------------------|-----------------------------------------------|----------------------------------------------|
+| `gsl3676-frame156.fw` | `lib/firmware/silead/gsl3676-frame156.fw`     | Extracted from the stock kernel (below)      |
+| `rk915_fw.bin`        | `lib/firmware/rk915_fw.bin`                   | Stock `/vendor/etc/firmware/rk915_fw.bin`    |
+| `rk915_patch.bin`     | `lib/firmware/rk915_patch.bin`                | Stock `/vendor/etc/firmware/rk915_patch.bin` |
+| `boot.img`            | build input only (`nix/chainload-dp105f.nix`) | Stock `boot` partition image                 |
 
 The RK915 pair is a straight copy out of the stock firmware (read-only
 `adb pull` of `/vendor/etc/firmware/` on a rooted unit, or from a stock
 firmware backup). The RK915 driver also looks for the same blobs under
 the `ssv6160-fw.bin` / `ssv6160-patch.bin` names; the package installs
 both names.
+
+`boot.img` is not installed anywhere: the chain-load package reuses its
+resource image (the stock device tree and boot logos the stock U-Boot
+needs) verbatim when wrapping the mainline U-Boot, and the same file is
+the restore image for the stock boot partition.
 
 ## Extracting the GSL3676 touch firmware
 
