@@ -26,6 +26,11 @@ in
 
   hardware.deviceTree = {
     enable = true;
+    # The board DTS is maintained in this repo (nix/dts) and compiled
+    # against the configured kernel's tree; it is not in mainline.
+    package = pkgs.callPackage ../nix/dtb-dp105f.nix {
+      inherit (config.boot.kernelPackages) kernel;
+    };
     name = "rockchip/rk3326-dp105f.dtb";
   };
 

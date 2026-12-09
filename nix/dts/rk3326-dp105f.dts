@@ -1,0 +1,532 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Device tree for the C-Link CL-RK3326-DP105F V1.3 board in the Pastigio
+ * FRAME156 photo frame (Rockchip RK3326).
+ *
+ * Adapted from the stock Android device tree for this unit: panel timings,
+ * GPIO assignments, regulator voltages and the I2C device roster are the
+ * stock values. Android/vendor-only nodes (fiq-debugger, vendor storage,
+ * the stock gslX680 and pwm fan-style nodes, the disabled PIR input) are
+ * omitted. The display chain is MIPI-DSI -> Lontium LT8911EXB bridge ->
+ * LVDS panel; the panel node describes the timings the bridge is
+ * programmed with, following the panel-dpi pattern.
+ *
+ * Hardware notes for later work (not wired up here):
+ * - The STK3410 ambient light sensor (I2C1, 0x48) is populated and was
+ *   bound under stock, but mainline has no driver for it: the stk3310
+ *   family IIO driver checks the chip ID at probe and does not list the
+ *   stk3410. The node is present so the sensor is not lost; it stays
+ *   inert until a driver exists. Its proximity function was disabled in
+ *   the stock tree (the IR LED may not even be populated) and is
+ *   deliberately not described here.
+ * - The SoC exposes further I2S controllers and a PDM block (the EVB
+ *   design this board derives from is a voice-assistant board). Whether
+ *   the DP105F routes them to anything is unconfirmed, so only the
+ *   CS4344 playback path on I2S0 is described.
+ */
+
+/dts-v1/;
+#include "rk3326.dtsi"
+
+/ {
+	model = "Pastigio FRAME156";
+	compatible = "clink,cl-rk3326-dp105f", "rockchip,rk3326-evb-ai-va-v11",
+		     "rockchip,rk3326";
+
+	chosen {
+		stdout-path = "serial2:1500000n8";
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/*
+		 * Stock TF-A/OP-TEE secure RAM. The stock firmware stays in
+		 * the boot chain (it chain-loads our U-Boot), and framarchy
+		 * found on the sibling FRAME157 that without this reservation
+		 * SD I/O corrupts and the kernel hangs: keep it no-map.
+		 */
+		secure_memory: memory@8400000 {
+			reg = <0x0 0x08400000 0x0 0x01e00000>;
+			no-map;
+		};
+
+		ramoops: ramoops@110000 {
+			compatible = "ramoops";
+			reg = <0x0 0x110000 0x0 0x100000>;
+			record-size = <0x20000>;
+			console-size = <0x80000>;
+			pmsg-size = <0x50000>;
+		};
+	};
+
+	/* Stock values: PWM1 at 20 kHz, enable GPIO3_C0. The brightness
+	 * levels table and default level are set with the power work; the
+	 * node here is the plain pwm-backlight the stock tree describes.
+	 */
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		pwms = <&pwm1 0 50000 0>;
+		enable-gpios = <&gpio3 RK_PC0 GPIO_ACTIVE_HIGH>;
+	};
+
+	panel: panel {
+		compatible = "panel-dpi";
+		power-supply = <&vcc3v3_lcd>;
+		/* Stock panel enable: GPIO3_A5. */
+		enable-gpios = <&gpio3 RK_PA5 GPIO_ACTIVE_HIGH>;
+		backlight = <&backlight>;
+		/* Physical size of the 15.6" panel (the stock tree's
+		 * 68x121 mm is leftover EVB data).
+		 */
+		width-mm = <344>;
+		height-mm = <194>;
+
+		panel-timing {
+			clock-frequency = <128000000>;
+			hactive = <1920>;
+			vactive = <1080>;
+			hfront-porch = <140>;
+			hback-porch = <138>;
+			hsync-len = <32>;
+			vfront-porch = <20>;
+			vback-porch = <34>;
+			vsync-len = <6>;
+			hsync-active = <0>;
+			vsync-active = <0>;
+			de-active = <1>;
+			pixelclk-active = <0>;
+		};
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&bridge_out>;
+			};
+		};
+	};
+
+	sdio_pwrseq: sdio-pwrseq {
+		compatible = "mmc-pwrseq-simple";
+		clocks = <&rk805 1>;
+		clock-names = "ext_clock";
+		pinctrl-names = "default";
+		pinctrl-0 = <&wifi_enable_h>;
+		post-power-on-delay-ms = <100>;
+		/* GPIO0_A2 is the RK915 power enable, active high; the
+		 * pwrseq reset line is asserted low to power the chip, so
+		 * the GPIO is described active-low like other Rockchip
+		 * boards with this chip.
+		 */
+		reset-gpios = <&gpio0 RK_PA2 GPIO_ACTIVE_LOW>;
+	};
+
+	vcc5v0_sys: vcc5v0-sys {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc5v0_sys";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	/* USB host port VBUS: GPIO3_A4, from the stock tree. */
+	vcc5v0_host: vcc5v0-host {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc5v0_host";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		regulator-always-on;
+		regulator-boot-on;
+		enable-active-high;
+		gpio = <&gpio3 RK_PA4 GPIO_ACTIVE_HIGH>;
+	};
+
+	/* Panel power: GPIO3_C7, from the stock tree. */
+	vcc3v3_lcd: vcc3v3-lcd {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc3v3_lcd";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-boot-on;
+		enable-active-high;
+		gpio = <&gpio3 RK_PC7 GPIO_ACTIVE_HIGH>;
+	};
+
+	/* microSD card power: GPIO3_B7, active low in the stock tree. */
+	vcc_sd: vcc-sd {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_sd";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		enable-active-high;
+		gpio = <&gpio3 RK_PB7 GPIO_ACTIVE_LOW>;
+		startup-delay-us = <100000>;
+	};
+
+	sound {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "rockchip,cs4344";
+		simple-audio-card,format = "i2s";
+		/* The stock card sets bitclock inversion and mclk-fs 256. */
+		simple-audio-card,bitclock-inversion;
+		simple-audio-card,mclk-fs = <256>;
+
+		simple-audio-card,cpu {
+			sound-dai = <&i2s0>;
+		};
+
+		simple-audio-card,codec {
+			sound-dai = <&cs4344>;
+		};
+	};
+
+	cs4344: cs4344 {
+		compatible = "cirrus,cs4344";
+		#sound-dai-cells = <0>;
+	};
+};
+
+&cpu0 {
+	cpu-supply = <&vdd_arm>;
+};
+
+&cpu1 {
+	cpu-supply = <&vdd_arm>;
+};
+
+&cpu2 {
+	cpu-supply = <&vdd_arm>;
+};
+
+&cpu3 {
+	cpu-supply = <&vdd_arm>;
+};
+
+&display_subsystem {
+	status = "okay";
+};
+
+&dsi {
+	status = "okay";
+
+	port@1 {
+		reg = <1>;
+
+		dsi_out_bridge: endpoint {
+			remote-endpoint = <&bridge_in>;
+		};
+	};
+};
+
+&dsi_dphy {
+	status = "okay";
+};
+
+&emmc {
+	bus-width = <8>;
+	cap-mmc-highspeed;
+	mmc-hs200-1_8v;
+	non-removable;
+	status = "okay";
+};
+
+&gpu {
+	mali-supply = <&vdd_logic>;
+	status = "okay";
+};
+
+&i2c0 {
+	status = "okay";
+
+	rk805: pmic@18 {
+		compatible = "rockchip,rk805";
+		reg = <0x18>;
+		interrupt-parent = <&gpio0>;
+		interrupts = <RK_PB2 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pmic_int_l>;
+		rockchip,system-power-controller;
+		wakeup-source;
+		#clock-cells = <1>;
+
+		vcc1-supply = <&vcc5v0_sys>;
+		vcc2-supply = <&vcc5v0_sys>;
+		vcc3-supply = <&vcc5v0_sys>;
+		vcc4-supply = <&vcc5v0_sys>;
+		vcc5-supply = <&vcc5v0_sys>;
+		vcc6-supply = <&vcc5v0_sys>;
+
+		regulators {
+			vdd_arm: DCDC_REG1 {
+				regulator-name = "vdd_arm";
+				regulator-min-microvolt = <850000>;
+				regulator-max-microvolt = <1350000>;
+				regulator-ramp-delay = <12500>;
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-suspend-microvolt = <950000>;
+				};
+			};
+
+			vdd_logic: DCDC_REG2 {
+				regulator-name = "vdd_logic";
+				regulator-min-microvolt = <850000>;
+				regulator-max-microvolt = <1350000>;
+				regulator-ramp-delay = <12500>;
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-on-in-suspend;
+				};
+			};
+
+			vcc_ddr: DCDC_REG3 {
+				regulator-name = "vcc_ddr";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-on-in-suspend;
+				};
+			};
+
+			vcc_3v0: DCDC_REG4 {
+				regulator-name = "vcc_3v0";
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-off-in-suspend;
+				};
+			};
+
+			vcc1v8_soc: LDO_REG1 {
+				regulator-name = "vcc1v8_soc";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-on-in-suspend;
+				};
+			};
+
+			vcc3v0_vldo2: LDO_REG2 {
+				regulator-name = "vcc3v0_vldo2";
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-off-in-suspend;
+				};
+			};
+
+			vdd_0v9: LDO_REG3 {
+				regulator-name = "vdd_0v9";
+				regulator-min-microvolt = <900000>;
+				regulator-max-microvolt = <900000>;
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-on-in-suspend;
+				};
+			};
+		};
+
+		pwrkey {
+			status = "okay";
+		};
+	};
+};
+
+&i2c1 {
+	status = "okay";
+
+	/* Lontium LT8911EXB MIPI-DSI to LVDS bridge, stock address 0x29.
+	 * Reset is GPIO3_C5; the bridge driver requires a vdd supply, and
+	 * the stock tree powers the bridge domain from the 1.8 V rail.
+	 */
+	bridge: bridge@29 {
+		compatible = "lontium,lt8911exb";
+		reg = <0x29>;
+		reset-gpios = <&gpio3 RK_PC5 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&vcc1v8_soc>;
+		lontium,edp-lanes = <2>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				bridge_in: endpoint {
+					remote-endpoint = <&dsi_out_bridge>;
+					data-lanes = <1 2 3 4>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+
+				bridge_out: endpoint {
+					remote-endpoint = <&panel_in>;
+				};
+			};
+		};
+	};
+
+	/* Silead GSL3676 touch controller, stock address 0x40. The stock
+	 * reset line (GPIO3_C6) is the mainline driver's power GPIO; the
+	 * interrupt is GPIO0_B3, edge falling. The stock tree flips both
+	 * axes through a rotated panel mount (revert_x and revert_xy);
+	 * the firmware reports the panel resolution, and final axis
+	 * calibration is a bring-up task on real hardware.
+	 */
+	touchscreen: touchscreen@40 {
+		compatible = "silead,gsl3675";
+		reg = <0x40>;
+		interrupt-parent = <&gpio0>;
+		interrupts = <RK_PB3 IRQ_TYPE_EDGE_FALLING>;
+		power-gpios = <&gpio3 RK_PC6 GPIO_ACTIVE_HIGH>;
+		firmware-name = "gsl3676-frame156.fw";
+		touchscreen-size-x = <1920>;
+		touchscreen-size-y = <1080>;
+		touchscreen-inverted-x;
+		touchscreen-swap-x-y;
+	};
+
+	/* MC3230 accelerometer, stock address 0x4c, bound under stock. */
+	accelerometer: accelerometer@4c {
+		compatible = "mcube,mc3230";
+		reg = <0x4c>;
+	};
+
+	/* STK3410 ambient light sensor, stock address 0x48. Enabled in
+	 * the stock tree and populated on the board, but mainline has no
+	 * stk3410 driver yet (the stk3310 family driver rejects its chip
+	 * ID), so this node is inert for now: it reserves the address and
+	 * keeps the sensor visible for the auto-brightness work that the
+	 * adjustable PWM backlight enables later. The chip's proximity
+	 * function was disabled in the stock tree and stays undescribed.
+	 */
+	als: light-sensor@48 {
+		compatible = "sensortek,stk3410";
+		reg = <0x48>;
+		status = "okay";
+	};
+};
+
+&i2s0 {
+	status = "okay";
+};
+
+&io_domains {
+	vccio1-supply = <&vcc_3v0>;
+	vccio2-supply = <&vcc_3v0>;
+	vccio3-supply = <&vcc3v0_vldo2>;
+	vccio4-supply = <&vcc_3v0>;
+	vccio5-supply = <&vcc_3v0>;
+	status = "okay";
+};
+
+&pinctrl {
+	pmic {
+		pmic_int_l: pmic-int-l {
+			rockchip,pins = <0 RK_PB2 RK_FUNC_GPIO &pcfg_pull_up>;
+		};
+	};
+
+	wireless-wlan {
+		wifi_enable_h: wifi-enable-h {
+			rockchip,pins = <0 RK_PA2 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+
+		wifi_host_wake_l: wifi-host-wake-l {
+			rockchip,pins = <0 RK_PA5 RK_FUNC_GPIO &pcfg_pull_down>;
+		};
+	};
+};
+
+&pmu_io_domains {
+	pmuio1-supply = <&vcc_3v0>;
+	pmuio2-supply = <&vcc_3v0>;
+	status = "okay";
+};
+
+&pwm1 {
+	status = "okay";
+};
+
+&sdio {
+	/* The frame's cards were not characterised; framarchy had to drop
+	 * a flaky card to 25 MHz on the sibling board. Keep the dtsi
+	 * defaults and revisit if SDIO proves unstable on this unit.
+	 */
+	status = "okay";
+
+	wifi: wifi@1 {
+		compatible = "rockchip,rk915";
+		reg = <1>;
+		interrupt-parent = <&gpio0>;
+		interrupts = <RK_PA5 IRQ_TYPE_LEVEL_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wifi_host_wake_l>;
+	};
+};
+
+&sdmmc {
+	vmmc-supply = <&vcc_sd>;
+	status = "okay";
+};
+
+&tsadc {
+	hw-tshut-mode = <0>;
+	status = "okay";
+};
+
+&u2phy {
+	status = "okay";
+};
+
+&u2phy_host {
+	phy-supply = <&vcc5v0_host>;
+	status = "okay";
+};
+
+&u2phy_otg {
+	status = "okay";
+};
+
+&usb_host0_ehci {
+	status = "okay";
+};
+
+&usb_host0_ohci {
+	status = "okay";
+};
+
+&usb20_otg {
+	/* OTG, not peripheral-only: the port must stay able to host a
+	 * USB camera/microphone later, and U-Boot's UMS recovery uses it
+	 * as a device. The stock firmware ran it in device mode for ADB.
+	 */
+	dr_mode = "otg";
+	status = "okay";
+};
+
+&vopb {
+	status = "okay";
+};
