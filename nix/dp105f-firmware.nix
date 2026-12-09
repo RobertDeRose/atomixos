@@ -15,7 +15,7 @@ stdenv.mkDerivation {
   installPhase = ''
     runHook preInstall
     missing=0
-    for f in gsl3676-frame156.fw; do
+    for f in gsl3676-frame156.fw rk915_fw.bin rk915_patch.bin; do
       if [ ! -f "$src/$f" ]; then
         echo "error: firmware/dp105f/$f is missing" >&2
         echo "see firmware/dp105f/README.md for how to produce it" >&2
@@ -26,6 +26,13 @@ stdenv.mkDerivation {
 
     mkdir -p $out/lib/firmware/silead
     cp $src/gsl3676-frame156.fw $out/lib/firmware/silead/
+
+    # The RK915 driver asks for the WiFi blobs under both the Rockchip
+    # and the original Seekwave names.
+    cp $src/rk915_fw.bin $out/lib/firmware/rk915_fw.bin
+    cp $src/rk915_patch.bin $out/lib/firmware/rk915_patch.bin
+    cp $src/rk915_fw.bin $out/lib/firmware/ssv6160-fw.bin
+    cp $src/rk915_patch.bin $out/lib/firmware/ssv6160-patch.bin
 
     runHook postInstall
   '';

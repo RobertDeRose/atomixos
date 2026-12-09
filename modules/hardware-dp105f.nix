@@ -114,13 +114,21 @@ in
   # fragments. The fragments merge in component order: core (above),
   # then display, touch, WiFi and power fragments added below by their
   # own changes.
-  boot.kernelPackages = pkgs.linuxPackagesFor (
-    pkgs.linux_latest.override {
-      enableCommonConfig = false;
-      autoModules = false;
-      ignoreConfigErrors = true;
-    }
-  );
+  boot.kernelPackages =
+    (pkgs.linuxPackagesFor (
+      pkgs.linux_latest.override {
+        enableCommonConfig = false;
+        autoModules = false;
+        ignoreConfigErrors = true;
+      }
+    )).extend
+      (
+        self: _super: {
+          # RK915 WiFi, out of tree (see nix/rk915.nix).
+          rk915 = self.callPackage ../nix/rk915.nix { };
+        }
+      );
+  boot.extraModulePackages = [ config.boot.kernelPackages.rk915 ];
   boot.kernelPatches = [
     {
       name = "dp105f-stripped";
@@ -139,6 +147,13 @@ in
       # carried here unchanged apart from the filename.
       name = "lt8911exb-bridge";
       patch = ../nix/patches/kernel-lt8911exb-bridge.patch;
+    }
+    {
+      # SDIO card quirks the RK915 needs (framarchy/rei512 patch, kept
+      # with its authorship header): without them the SDIO interface
+      # wedges under load.
+      name = "rk915-mmc-quirks";
+      patch = ../nix/patches/kernel-rk915-mmc-quirks.patch;
     }
   ];
 
