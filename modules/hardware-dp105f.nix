@@ -97,6 +97,13 @@ let
     DRM_PANFROST = lib.mkForce yes;
     BACKLIGHT_CLASS_DEVICE = lib.mkForce yes;
   };
+
+  # Touch: the mainline silead driver for the GSL3676. Its firmware is a
+  # proprietary blob staged by nix/dp105f-firmware.nix (extraction from
+  # the stock kernel is documented in firmware/dp105f/README.md).
+  dp105fTouchKernelConfig = with lib.kernel; {
+    TOUCHSCREEN_SILEAD = lib.mkForce yes;
+  };
 in
 {
   imports = [ ./hardware-rockchip.nix ];
@@ -123,7 +130,8 @@ in
         // kernelConfig.optionalKernelConfig
         // kernelConfig.rockchipKernelConfig
         // dp105fKernelConfig
-        // dp105fDisplayKernelConfig;
+        // dp105fDisplayKernelConfig
+        // dp105fTouchKernelConfig;
     }
     {
       # Lontium LT8911EXB DSI bridge driver, written by the framarchy
@@ -143,6 +151,10 @@ in
     };
     name = "rockchip/rk3326-dp105f.dtb";
   };
+
+  # Board firmware blobs (touch now, WiFi with its own change), staged
+  # from the owner's stock firmware; see firmware/dp105f/README.md.
+  hardware.firmware = [ (pkgs.callPackage ../nix/dp105f-firmware.nix { }) ];
 
   # The kernel loads the root squashfs and overlays from the microSD card.
   boot.initrd.availableKernelModules = lib.mkForce [
