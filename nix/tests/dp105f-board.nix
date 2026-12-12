@@ -1,7 +1,4 @@
-# DP105F hardware output wiring: the chain-load U-Boot contract (FAT
-# environment on the SD boot slot, RAUC over mmc1, no PMIC drivers),
-# fw_env.config agreement, kernel patch roster, adjustable-backlight
-# wiring, the device tree roster, and the kiosk session.
+# Verify the microSD boot contract without requiring a stock firmware dump.
 {
   pkgs,
   self,
@@ -10,31 +7,34 @@
 let
   inherit (pkgs) lib;
   dp105f = self.nixosConfigurations.dp105f.config;
-  ubootConfigLines = map lib.trim (lib.splitString "\n" dp105f.atomixos.ubootEnvTools.extraConfig);
-  ubootConfig =
-    name:
-    lib.removePrefix "CONFIG_${name}=" (
-      lib.findFirst (
-        line: lib.hasPrefix "CONFIG_${name}=" line
-      ) (throw "uboot-dp105f extraConfig lacks CONFIG_${name}") ubootConfigLines
-    );
+  uboot = self.packages.${pkgs.stdenv.hostPlatform.system}.dp105f.uboot;
+  inherit (import ./uboot-settings.nix { inherit lib uboot; }) ubootConfig enabledSettings;
   fwEnvConfig = dp105f.environment.etc."fw_env.config".text;
   fwEnvLines = builtins.filter (line: line != "") (map lib.trim (lib.splitString "\n" fwEnvConfig));
-  uboot = self.packages.${pkgs.stdenv.hostPlatform.system}.dp105f.uboot;
-  # Settings the resolved .config must carry verbatim (=n may also be absent).
-  enabledSettings = builtins.filter (
-    line: lib.hasPrefix "CONFIG_" line && !(lib.hasSuffix "=n" line)
-  ) ubootConfigLines;
-  ubootConfigText = builtins.readFile "${uboot}/u-boot.config";
-  dts = builtins.readFile (self + "/nix/dts/rk3326-dp105f.dts");
+  kernel = dp105f.boot.kernelPackages.kernel;
+  rk915 = dp105f.boot.kernelPackages.rk915;
+  kiosk = dp105f.systemd.services.kiosk.serviceConfig;
 in
-# The environment is a single FAT file on the SD boot slot, and its size
-# matches the U-Boot build.
-assert fwEnvLines == [ "/boot/uboot.env 0x0000 0x20000" ];
-assert ubootConfig "ENV_SIZE" == "0x20000";
-assert ubootConfig "ENV_IS_IN_FAT" == "y";
-assert ubootConfig "ENV_FAT_DEVICE_AND_PART" == "\"1:1\"";
-assert ubootConfig "ENV_FAT_FILE" == "\"uboot.env\"";
+assert
+  fwEnvLines == [
+    "/dev/mmcblk0 0x3F8000 0x8000"
+    "/dev/mmcblk0 0x3F0000 0x8000"
+  ];
+assert ubootConfig "ENV_SIZE" == "0x8000";
+assert ubootConfig "ENV_OFFSET" == "0x3F8000";
+assert ubootConfig "ENV_OFFSET_REDUND" == "0x3F0000";
+assert ubootConfig "ENV_IS_IN_MMC" == "y";
+assert ubootConfig "ENV_MMC_DEVICE_INDEX" == "1";
+assert ubootConfig "ENV_REDUNDANT" == "y";
+assert lib.hasInfix "ums 0 mmc 1;" (ubootConfig "PREBOOT");
+assert builtins.elem "noauto" dp105f.fileSystems."/boot".options;
+assert
+  dp105f.atomixos.rauc.slots == {
+    boot0 = "/dev/mmcblk0p1";
+    rootfs0 = "/dev/mmcblk0p2";
+    boot1 = "/dev/mmcblk0p3";
+    rootfs1 = "/dev/mmcblk0p4";
+  };
 assert dp105f.hardware.deviceTree.name == "rockchip/rk3326-dp105f.dtb";
 assert dp105f.atomixos.rauc.compatible == "pastigio-frame156";
 assert dp105f.boot.initrd.systemd.repart.device == "/dev/mmcblk0";
@@ -64,28 +64,66 @@ assert lib.hasInfix "bootmeth order rauc;" (ubootConfig "BOOTCOMMAND");
 assert ubootConfig "BOOTMETH_RAUC_PARTITIONS" == "\"1,2 3,4\"";
 # The watchdog starts in the chain-loaded U-Boot.
 assert ubootConfig "WATCHDOG_AUTOSTART" == "y";
-# The resolved U-Boot .config carries every enabled extraConfig setting.
-assert builtins.all (
-  line: lib.hasInfix "\n${line}\n" ("\n" + ubootConfigText + "\n")
-) enabledSettings;
-# Kernel patch roster: the bridge driver and the RK915 MMC quirks, plus
-# the out-of-tree WiFi module.
-assert builtins.elem "lt8911exb-bridge" (map (p: p.name) dp105f.boot.kernelPatches);
-assert builtins.elem "rk915-mmc-quirks" (map (p: p.name) dp105f.boot.kernelPatches);
-assert builtins.length dp105f.boot.extraModulePackages == 1;
-# Brightness is adjustable: stock level table and default in the tree,
-# sysfs writable by the video group, brightnessctl in the image.
-assert lib.hasInfix "brightness-levels" dts;
-assert lib.hasInfix "default-brightness-level = <200>" dts;
+assert builtins.elem rk915 dp105f.boot.extraModulePackages;
+assert lib.hasInfix "ff1e0000.watchdog" dp105f.services.udev.extraRules;
 assert lib.hasInfix "backlight" dp105f.services.udev.extraRules;
 assert builtins.any (p: (p.pname or "") == "brightnessctl") dp105f.environment.systemPackages;
-# Device tree roster: bridge, accelerometer, and the ALS node kept for
-# the sensor that has no mainline driver yet.
-assert lib.hasInfix "lontium,lt8911exb" dts;
-assert lib.hasInfix "mcube,mc3230" dts;
-assert lib.hasInfix "sensortek,stk3410" dts;
-# Kiosk session on the panel, in the video group for the backlight.
-assert dp105f.systemd.services.kiosk.serviceConfig.User == "kiosk";
+assert
+  dp105f.systemd.services.kiosk-seed.unitConfig.ConditionPathExists == "!/data/.completed_first_boot";
+assert builtins.elem "first-boot.service" dp105f.systemd.services.kiosk-seed.requiredBy;
+assert dp105f.systemd.services.first-boot.environment.ATOMIXOS_RETRY_BOOT_SEED == "1";
+assert kiosk.User == "kiosk";
+assert dp105f.users.groups ? kiosk;
+assert dp105f.users.users.kiosk.group == "kiosk";
 assert builtins.elem "video" dp105f.users.users.kiosk.extraGroups;
-assert lib.hasInfix "chromium" dp105f.systemd.services.kiosk.serviceConfig.ExecStart;
-true
+assert dp105f.networking.wireless.enable;
+assert dp105f.networking.wireless.interfaces == [ "wan" ];
+assert dp105f.systemd.services.os-verification.environment.ATOMIXOS_VERIFICATION_ROLE == "kiosk";
+
+pkgs.runCommand "test-dp105f-board"
+  {
+    nativeBuildInputs = [ pkgs.dtc ];
+    passAsFile = [ "enabledSettings" ];
+    enabledSettings = lib.concatLines enabledSettings;
+  }
+  ''
+    while IFS= read -r setting; do
+      grep -qxF -- "$setting" ${uboot}/u-boot.config || {
+        echo "Missing U-Boot setting: $setting" >&2
+        exit 1
+      }
+    done <"$enabledSettingsPath"
+    if grep -E '^CONFIG_(DM_PMIC|REGULATOR_RK8XX|ENV_IS_IN_FAT|SPL_WATCHDOG|SPL_WDT)=y' ${uboot}/u-boot.config; then
+      exit 1
+    fi
+
+    # The embedded U-Boot tree and the Linux DTB use opposite SD numbering.
+    ubootDtb=${uboot}/u-boot.dtb
+    linuxDtb=${dp105f.hardware.deviceTree.package}/${dp105f.hardware.deviceTree.name}
+    test "$(fdtget "$ubootDtb" /aliases mmc1)" = /mmc@ff370000
+    test "$(fdtget "$ubootDtb" /mmc@ff390000 status)" = disabled
+    test "$(fdtget "$linuxDtb" /aliases mmc0)" = /mmc@ff370000
+    test "$(fdtget "$linuxDtb" /aliases mmc1)" = /mmc@ff380000
+    test "$(fdtget "$linuxDtb" /aliases mmc2)" = /mmc@ff390000
+    for dtb in "$ubootDtb" "$linuxDtb"; do
+      test "$(fdtget "$dtb" /watchdog@ff1e0000 status)" = okay
+      test "$(fdtget "$dtb" /serial@ff160000 status)" = okay
+    done
+    powerSequence=$(fdtget "$linuxDtb" /mmc@ff380000 mmc-pwrseq)
+    phandle=$(fdtget "$linuxDtb" /sdio-pwrseq phandle)
+    test -n "$powerSequence"
+    test "$powerSequence" = "$phandle"
+    test "$(fdtget "$linuxDtb" /backlight default-brightness-level)" = 200
+    test "$(fdtget "$linuxDtb" /i2c@ff190000/bridge@29 compatible)" = lontium,lt8911exb
+
+    config=${kernel.dev}/lib/modules/${kernel.modDirVersion}/build/.config
+    for symbol in WLAN RESET_GPIO PWRSEQ_SIMPLE INPUT_TOUCHSCREEN INPUT_EVDEV \
+                  ROCKCHIP_DW_MIPI_DSI PHY_ROCKCHIP_INNO_DSIDPHY DRM_LONTIUM_LT8911EXB DW_WATCHDOG USB_DWC2_HOST; do
+      grep -qx "CONFIG_$symbol=y" "$config" || { echo "Missing $symbol" >&2; exit 1; }
+    done
+    for symbol in CFG80211 MAC80211 RFKILL DRM_PANEL_SIMPLE TOUCHSCREEN_SILEAD; do
+      grep -qx "CONFIG_$symbol=m" "$config" || { echo "Missing $symbol module" >&2; exit 1; }
+    done
+    test -s ${rk915}/lib/modules/${kernel.modDirVersion}/misc/rk915.ko
+    touch "$out"
+  ''

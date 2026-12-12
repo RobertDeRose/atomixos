@@ -46,26 +46,26 @@ Git rejects merges that require a merge commit.
 
 ## Files
 
-| File                                | Contract                                                                  |
-|-------------------------------------|---------------------------------------------------------------------------|
-| `mise.toml`                         | Declares project tools, environment, hooks, and named tasks.              |
-| `mise.lock`                         | Project-owned resolved downloads; commit it.                              |
-| `hk.pkl`                            | Defines the shared check/fix/pre-commit/commit-msg step map.              |
-| `.config/rumdl.toml`                | Configures Markdown linting and deterministic fixes.                      |
-| `.editorconfig`                     | Keeps editor output on UTF-8, LF, final newlines, and no trailing spaces. |
-| `_typos.toml`                       | Ignores hash-like identifiers while retaining typo checks elsewhere.      |
-| `contextlint.config.json`           | Checks documentation links, anchors, and image targets.                   |
-| `docs/package.json`                 | Pins the Docusaurus site dependencies; `pnpm-lock.yaml` locks them.       |
-| `docs/pnpm-workspace.yaml`          | Sets pnpm overrides and which dependency build scripts may run.           |
-| `.github/renovate.json5`            | Schedules Renovate updates for the docs site packages and the mise tools. |
-| `cog.toml`                          | Configures Conventional Commits and concise changelogs.                   |
-| `.config/cog-changelog.tera`        | Renders plain Markdown changelogs without author noise.                   |
-| `scripts/enable-docs-deployment.py` | Configures workflow-built Pages through external `gh`.                    |
-| `.github/workflows/hk.yml`          | Runs hk checks on PRs, manual dispatches, and release calls.              |
-| `.github/workflows/nix.yml`         | Evaluates the flake per platform; runs U-Boot scripts in a sandbox.       |
-| `.github/workflows/docs.yml`        | Builds the site from `main` or manual dispatch; deployment is gated.      |
-| `.github/workflows/pytest.yml`      | Runs provisioning and repository Python tests on aarch64 Linux.           |
-| `.github/workflows/release.yml`     | Plans, validates, builds, and publishes approved official releases.       |
+| File                                | Contract                                                                     |
+|-------------------------------------|------------------------------------------------------------------------------|
+| `mise.toml`                         | Declares project tools, environment, hooks, and named tasks.                 |
+| `mise.lock`                         | Project-owned resolved downloads; commit it.                                 |
+| `hk.pkl`                            | Defines the shared check/fix/pre-commit/commit-msg step map.                 |
+| `.config/rumdl.toml`                | Configures Markdown linting and deterministic fixes.                         |
+| `.editorconfig`                     | Keeps editor output on UTF-8, LF, final newlines, and no trailing spaces.    |
+| `_typos.toml`                       | Ignores hash-like identifiers while retaining typo checks elsewhere.         |
+| `contextlint.config.json`           | Checks documentation links, anchors, and image targets.                      |
+| `docs/package.json`                 | Pins the Docusaurus site dependencies; `pnpm-lock.yaml` locks them.          |
+| `docs/pnpm-workspace.yaml`          | Sets pnpm overrides and which dependency build scripts may run.              |
+| `.github/renovate.json5`            | Schedules Renovate updates for the docs site packages and the mise tools.    |
+| `cog.toml`                          | Configures Conventional Commits and concise changelogs.                      |
+| `.config/cog-changelog.tera`        | Renders plain Markdown changelogs without author noise.                      |
+| `scripts/enable-docs-deployment.py` | Configures workflow-built Pages through external `gh`.                       |
+| `.github/workflows/hk.yml`          | Runs hk checks on PRs, manual dispatches, and release calls.                 |
+| `.github/workflows/nix.yml`         | Evaluates the flake and tests boot scripts, image layout and DP105F support. |
+| `.github/workflows/docs.yml`        | Builds the site from `main` or manual dispatch; deployment is gated.         |
+| `.github/workflows/pytest.yml`      | Runs provisioning and repository Python tests on aarch64 Linux.              |
+| `.github/workflows/release.yml`     | Plans, validates, builds, and publishes approved official releases.          |
 
 ## GitHub validation
 
@@ -73,12 +73,13 @@ Git rejects merges that require a merge commit.
 requests and manual dispatches. `.github/workflows/nix.yml` independently evaluates the flake with
 `flake check --no-build --system <system>` on `aarch64-linux` and `aarch64-darwin` runners. In parallel, its
 `uboot-scripts` job builds `checks.aarch64-linux.uboot-scripts`: a U-Boot sandbox binary that executes the compiled
-`boot.scr` and the `START_UMS` `PREBOOT`, because U-Boot only parses those scripts at boot time. PR validation does not
-build images, run NixOS VM tests, or regenerate the lock. Full build and VM validation stays local through
+`boot.scr` and the `START_UMS` `PREBOOT`. The DP105F job builds the kernel, wireless module, device trees
+and U-Boot without owner firmware. It checks memory limits, small synthetic disk images and flash selection.
+Full build and VM validation stays local through
 `./scripts/nix-with-build-config.sh flake check` or individual `nix build` commands, separately from `mise run check`.
-The hk and Nix jobs have a 45-minute limit.
+The DP105F job allows 180 minutes. The other Nix jobs and hk allow 45 minutes.
 
-The `uboot-scripts` job and the release board builds run the Magic Nix Cache action after installing Nix. It stores
+The `uboot-scripts`, DP105F and release board jobs use Magic Nix Cache. It stores
 paths that are not on `cache.nixos.org` in the GitHub Actions cache, so later runs substitute them instead of
 rebuilding. GitHub scopes the cache by ref: pull request runs read the `dev` cache but cannot write to it. FlakeHub
 Cache and the action's diagnostics upload are disabled. A cache miss or rate limit only makes a run slower. The
