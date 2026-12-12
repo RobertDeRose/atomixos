@@ -257,7 +257,9 @@ mode, signing certificate trust, or release readiness. Without a local override,
 prints the warning, and appends `--impure` to the Nix command. It also removes any caller-provided
 `ATOMIXOS_SERIAL_ROOT_PASSWORD_HASH`; when a [serial root password](#serial-root-password) is supplied, it sets that
 variable to the computed hash and appends `--impure`. The wrapper does not accept another configuration path or
-parse policy itself. Lima tasks invoke the same wrapper inside the repository mounted at the same path.
+parse policy itself. For explicit DP105F outputs it supplies `firmware/dp105f/` through
+`ATOMIXOS_DP105F_FIRMWARE` and enables impure evaluation. Only the named inputs enter the build.
+Lima tasks invoke the same wrapper inside the repository mounted at the same path.
 
 | `mise` task                 | Applies local overlay | Contract                                                     |
 |-----------------------------|-----------------------|--------------------------------------------------------------|
@@ -266,6 +268,7 @@ parse policy itself. Lima tasks invoke the same wrapper inside the repository mo
 | `build:squashfs`            | Yes                   | Build immutable configured system policy (`--board`)         |
 | `build:rauc-bundle`         | Yes                   | Build configured update and audit sidecars (`--board`)       |
 | `build:boot-script`         | Yes                   | Reference the configured closure and squashfs ID (`--board`) |
+| `build:chainload`           | No                    | Wrap DP105F U-Boot using the local stock boot image          |
 | `vm:bundle-test`            | Yes                   | Build an interactive configured-system test                  |
 | `e2e`, `e2e:*`, `e2e:debug` | No                    | Fixtures own explicit isolated configuration                 |
 | `serial:*`, `_lima`, `gc`   | No                    | Commands do not construct configured AtomixOS outputs        |
@@ -284,7 +287,7 @@ Effective policy is evaluated before a configured command creates or replaces an
 runs an explicit preflight before creating `.gcroots`, builds all replacements under temporary `.new` links, and only
 after every build succeeds points the selected board's `.gcroots/<board>/current`, `previous`, and `toplevel` links at the
 new store paths. Each final link is written by `nix build <store-path> -o <link>`, which replaces it atomically and
-registers it as a Nix GC root; a renamed link would leave Nix tracking the old path. ROCK64 and CM3 roots are independent.
+registers it as a Nix GC root; a renamed link would leave Nix tracking the old path. Each board has independent roots.
 
 A syntax, schema, evaluation, or later build failure preserves the board's previous `current`, `previous`, and `toplevel`
 roots. Temporary links are removed on exit. Correct the document—or remove `build.dev.toml` to return to

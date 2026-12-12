@@ -30,10 +30,34 @@ let
   # 5 MiB of payload plus the 4 MiB FAT reserve does not fit in 8 MiB.
   overflow = pkgs.testers.testBuildFailure (bootPartition 8);
   fits = bootPartition 16;
+  # Encode a little-endian runtime size of 112 MiB at offset 16. The file
+  # itself still fits on FAT, but would extend into the firmware reservation.
+  frame =
+    kernel: ramdiskAddr:
+    pkgs.callPackage ../boot-partition.nix {
+      board = "dp105f";
+      nixosConfig = nixosConfig // {
+        boot.kernelPackages = { inherit kernel; };
+      };
+      bootScript = (stub "stub-boot-script" "echo scr >$out/boot.scr") // {
+        inherit ramdiskAddr;
+      };
+      partitionLayout.boot.sizeMiB = 16;
+    };
+  image =
+    byte:
+    stub "arm64-image" ''
+      truncate -s 3M "$out/Image"
+      printf "\${byte}" | dd of="$out/Image" bs=1 seek=19 conv=notrunc
+    '';
+  kernelOverlap = pkgs.testers.testBuildFailure (frame (image "007") "0x0a800000");
+  initrdOverlap = pkgs.testers.testBuildFailure (frame (image "001") "0x0ff00000");
 in
 pkgs.runCommand "boot-partition-size-check" { } ''
   grep -F 'boot partition overflow: payload 5 MiB + 4 MiB FAT reserve exceeds the 8 MiB boot slot' ${overflow}/testBuildFailure.log
   grep -F 'grow boot.sizeMiB in nix/partition-layout.nix' ${overflow}/testBuildFailure.log
+  grep -F 'overlaps reserved firmware RAM' ${kernelOverlap}/testBuildFailure.log
+  grep -F 'initrd exceeds its load range' ${initrdOverlap}/testBuildFailure.log
   test -s ${fits}/boot.vfat
   touch $out
 ''

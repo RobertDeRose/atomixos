@@ -167,7 +167,7 @@ mise run check
 # Evaluate the flake without building checks
 ./scripts/nix-with-build-config.sh flake check --no-build
 
-# Every build task requires --board rock64|cm3
+# Board packages require --board rock64|cm3|dp105f
 mise run build:squashfs --board rock64      # result-rock64-squashfs/
 mise run build:rauc-bundle --board rock64   # result-rock64-rauc-bundle/
 mise run build:boot-script --board rock64   # result-rock64-boot-script/
@@ -178,6 +178,10 @@ mise run build --board cm3                  # .gcroots/cm3/current/
 mise run build -- --board rock64 --lima
 mise run build -- --board rock64 --lima --vm my-builder
 ```
+
+The experimental [DP105F frame](docs/src/dp105f.md) needs local firmware. Build its microSD package with
+`mise run build --board dp105f` and its separate Android boot partition image with `mise run build:chainload`.
+Only Rock64 and CM3 have release artifacts.
 
 ## Running E2E Tests
 

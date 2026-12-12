@@ -13,7 +13,7 @@ dp105f | rock64 | cm3) ;;
 	exit 1
 	;;
 *)
-	echo "ERROR: unsupported board '$BOARD' (expected rock64 or cm3)" >&2
+	echo "ERROR: unsupported board '$BOARD' (expected rock64, cm3 or dp105f)" >&2
 	exit 1
 	;;
 esac

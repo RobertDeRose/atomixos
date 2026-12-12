@@ -1,7 +1,5 @@
-# Build a board-specific flashable eMMC disk image.
-# Contains: GPT partition table, U-Boot, boot slot A (kernel + DTB + initrd +
-# boot.scr), rootfs slot A (squashfs), and first-boot-created slot B + /data
-# partitions.
+# GPT and slot A are shared. A null U-Boot leaves raw loader offsets unused
+# for boards that start from firmware on a different device.
 {
   stdenv,
   util-linux,
@@ -32,7 +30,7 @@ let
       substitute $src $out \
         --replace-fail "@squashfs@" "${squashfsImage}" \
         --replace-fail "@bootPartition@" "${bootPartition}" \
-        --replace-fail "@uboot@" "${uboot}" \
+        --replace-fail "@uboot@" "${if uboot == null then "" else uboot}" \
         --replace-fail "@imageName@" "${imageName}" \
         --replace-fail "@bootStartMiB@" "${toString partitionLayout.boot.startMiB}" \
         --replace-fail "@bootSizeMiB@" "${toString partitionLayout.boot.sizeMiB}" \

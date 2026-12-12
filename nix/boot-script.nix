@@ -26,6 +26,7 @@ stdenv.mkDerivation {
   version = "0.1.0";
 
   src = ../scripts/boot.cmd;
+  passthru = { inherit ramdiskAddr; };
 
   nativeBuildInputs = [ ubootTools ];
 

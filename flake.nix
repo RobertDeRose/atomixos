@@ -110,17 +110,16 @@
             ramdiskAddr = ""; # keep RK3568 U-Boot defaults (kernel 0x02000000, initrd 0x12180000)
           };
         };
-        # C-Link CL-RK3326-DP105F (Pastigio FRAME156). The U-Boot package is
-        # chain-loaded by the stock firmware, and the flashable image is a
-        # microSD image, not an eMMC image: both get their own builders.
+        # Stock firmware chain-loads U-Boot separately from the SD image.
         dp105f = {
           nixosConfig = self.nixosConfigurations.dp105f.config;
           uboot = pkgs.callPackage ./nix/uboot-dp105f.nix { };
-          image = ./nix/image-dp105f.nix;
+          installBootloader = false;
           bootScript = {
             bootargsBase = "console=ttyS2,1500000 earlycon=uart8250,mmio32,0xff160000 loglevel=7 rootwait";
             recoveryButtonPin = ""; # the frame's buttons are PMIC/ADC keys, not a boot-script GPIO
-            ramdiskAddr = ""; # keep PX30 U-Boot defaults (proven on this SoC by the chain-load port)
+            # Load above the stock firmware reservation, which ends at 0x0a200000.
+            ramdiskAddr = "0x0a800000";
           };
         };
       };
@@ -134,8 +133,7 @@
           nixosConfig,
           uboot,
           bootScript,
-          # Boards with a non-eMMC boot chain override the image builder.
-          image ? ./nix/image.nix,
+          installBootloader ? true,
         }:
         let
           # U-Boot env tools from the same source/version as the bootloader, to
@@ -172,14 +170,9 @@
               signingCert = ./certs/dev.signing.cert.pem;
               signingKeyPath = ./certs/dev.signing.key.pem;
             };
-            # Flashable disk image (builder overridable per board).
-            image = pkgs.callPackage image {
-              inherit
-                nixosConfig
-                bootPartition
-                uboot
-                partitionLayout
-                ;
+            image = pkgs.callPackage ./nix/image.nix {
+              inherit nixosConfig bootPartition partitionLayout;
+              uboot = if installBootloader then uboot else null;
               buildConfiguration = effectiveBuildConfig;
               squashfsImage = squashfs;
             };
@@ -350,13 +343,11 @@
         in
         boardPackages
         // {
-          # The DP105F set also carries the chain-load boot image, which
-          # has no counterpart on the eMMC boards (it is written to the
-          # stock boot partition, not to the AtomixOS image).
+          # Only this separate output needs the owner's stock boot partition.
           dp105f = boardPackages.dp105f // {
             chainload = pkgs.callPackage ./nix/chainload-dp105f.nix {
               uboot = boardPackages.dp105f.uboot;
-              stockBootImage = ./firmware/dp105f/boot.img;
+              stockBootImage = import ./nix/dp105f-input.nix "boot.img";
             };
           };
         };

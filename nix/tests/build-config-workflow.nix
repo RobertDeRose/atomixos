@@ -2,7 +2,39 @@
   pkgs,
   ...
 }:
-
+let
+  # Exercise the actual image builder with small slots and recognizable loaders.
+  payload = pkgs.runCommand "image-fixtures" { } ''
+    mkdir -p "$out"
+    printf RK33 >"$out/idbloader.img"
+    printf FIT2 >"$out/u-boot.itb"
+    printf boot >"$out/boot.vfat"
+    printf root >"$out/rootfs.squashfs"
+  '';
+  imageFor =
+    board: uboot:
+    let
+      image = pkgs.callPackage ../image.nix {
+        inherit board uboot;
+        bootPartition = payload;
+        squashfsImage = payload;
+        partitionLayout = pkgs.lib.recursiveUpdate (import ../partition-layout.nix) {
+          boot.sizeMiB = 1;
+          rootfs = {
+            startMiB = 17;
+            sizeMiB = 1;
+          };
+        };
+        nixosConfig.system.nixos.version = "26.05";
+        buildConfiguration = {
+          artifactSuffix = "";
+          tomlFile = ../../build.toml;
+          metadataFile = pkgs.writeText "metadata.json" "{}";
+        };
+      };
+    in
+    "${image}/${image.artifactName}";
+in
 pkgs.runCommand "build-config-workflow-check"
   {
     nativeBuildInputs = [
@@ -21,6 +53,18 @@ pkgs.runCommand "build-config-workflow-check"
     chmod +x "$TEST_REPO/scripts/"*.sh
     patchShebangs "$TEST_REPO/scripts"
 
+    ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+      gateway=${imageFor "cm3" payload}
+      frame=${imageFor "dp105f" null}
+      for image in "$gateway" "$frame"; do
+        cmp -n 4 -i $((16 << 20)):0 "$image" ${payload}/boot.vfat
+        cmp -n 4 -i $((17 << 20)):0 "$image" ${payload}/rootfs.squashfs
+      done
+      cmp -n 4 -i $((64 * 512)):0 "$gateway" ${payload}/idbloader.img
+      cmp -n 4 -i $((16384 * 512)):0 "$gateway" ${payload}/u-boot.itb
+      cmp -n 4 -i $((64 * 512)):0 "$frame" /dev/zero
+      cmp -n 4 -i $((16384 * 512)):0 "$frame" /dev/zero
+    ''}
     ${pkgs.bash}/bin/bash ${./build-config-workflow.sh}
     mkdir -p "$out"
   ''

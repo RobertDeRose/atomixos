@@ -1,6 +1,7 @@
 # Build the boot-slot filesystem for the selected board, shared by its
 # factory image and RAUC update bundle.
 {
+  lib,
   stdenvNoCC,
   dosfstools,
   mtools,
@@ -45,6 +46,25 @@ stdenvNoCC.mkDerivation {
       echo "Trim the kernel or initrd, or grow boot.sizeMiB in nix/partition-layout.nix." >&2
       exit 1
     fi
+
+    ${lib.optionalString (board == "dp105f") ''
+      # PX30 loads Image at 0x02080000. Allow for booti moving it up to
+      # the next 2 MiB boundary and for BSS in the arm64 Image header.
+      kernelBytes=$(stat -L -c %s ${kernel}/Image)
+      runtimeBytes=$(od -An -tu8 -j16 -N8 ${kernel}/Image)
+      if (( runtimeBytes <= 0 || 0x02080000 + kernelBytes > 0x08400000 ||
+            0x02200000 + runtimeBytes > 0x08400000 )); then
+        echo "DP105F kernel has an invalid size or overlaps reserved firmware RAM" >&2
+        exit 1
+      fi
+      # Place the entire initrd above secure RAM and within the first 256 MiB.
+      initrdAddr=${bootScript.ramdiskAddr}
+      initrdBytes=$(stat -L -c %s ${initrd}/initrd)
+      if (( initrdAddr < 0x0a200000 || initrdAddr + initrdBytes > 0x10000000 )); then
+        echo "DP105F initrd exceeds its load range" >&2
+        exit 1
+      fi
+    ''}
 
     mkdir -p "$out"
     dd if=/dev/zero of="$out/boot.vfat" bs=1M count=${toString partitionLayout.boot.sizeMiB} status=none

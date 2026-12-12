@@ -14,19 +14,22 @@
   uboot,
   stockBootImage,
 }:
-stdenv.mkDerivation {
-  name = "dp105f-chainload";
-  dontUnpack = true;
-  dontConfigure = true;
-  dontBuild = true;
+if stockBootImage == null then
+  throw "Place the stock boot.img in firmware/dp105f and run mise run build:chainload."
+else
+  stdenv.mkDerivation {
+    name = "dp105f-chainload";
+    dontUnpack = true;
+    dontConfigure = true;
+    dontBuild = true;
 
-  nativeBuildInputs = [ python3 ];
+    nativeBuildInputs = [ python3 ];
 
-  installPhase = ''
-    runHook preInstall
-    mkdir -p $out
-    python3 ${./build-chainload-img.py} \
-      ${uboot}/u-boot.bin ${stockBootImage} $out/frame156-chainload.img
-    runHook postInstall
-  '';
-}
+    installPhase = ''
+      runHook preInstall
+      mkdir -p $out
+      python3 ${./build-chainload-img.py} \
+        ${uboot}/u-boot.bin ${stockBootImage} $out/frame156-chainload.img
+      runHook postInstall
+    '';
+  }

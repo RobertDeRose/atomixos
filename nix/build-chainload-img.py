@@ -28,90 +28,85 @@ from pathlib import Path
 
 
 BOOT_PARTITION_LIMIT = 38 * 1024 * 1024
+V0_HEADER_SIZE = 1632  # Through the 1024-byte extra command line.
+PAGE_SIZES = (2048, 4096, 8192, 16384)
 
 
-def align(n, page):
+def align(n: int, page: int) -> int:
+    """Rounds a byte count up to a page boundary.
+
+    Args:
+        n: Nonnegative byte count.
+        page: Positive page size in bytes.
+
+    Returns:
+        The smallest multiple of page greater than or equal to n.
+    """
     return (n + page - 1) // page * page
 
 
-def empty_ramdisk():
-    # A newc archive holding only the trailer entry, gzipped.
+def empty_ramdisk() -> bytes:
+    """Returns a gzipped newc archive containing only the trailer entry."""
     name = b"TRAILER!!!\x00"
     fields = [0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, len(name), 0]
     blob = b"070701" + b"".join(b"%08x" % v for v in fields) + name
     blob += b"\0" * ((4 - len(blob) % 4) % 4)
     blob += b"\0" * 1024
-    return gzip.compress(blob, mtime=0)
+    return gzip.compress(blob, compresslevel=9, mtime=0)
 
 
-def main():
-    uboot_path, stock_path, out_path = sys.argv[1:4]
-    stock = Path(stock_path).read_bytes()
-    assert stock[:8] == b"ANDROID!", "stock image has no Android boot magic"
-    (
-        kernel_size,
-        kernel_addr,
-        ramdisk_size,
-        ramdisk_addr,
-        second_size,
-        second_addr,
-        tags_addr,
-        page_size,
-        header_version,
-        os_version,
-    ) = struct.unpack_from("<10I", stock, 8)
-    assert header_version == 0, "expected a v0 stock boot image"
+def main() -> None:
+    """Reads u-boot.bin and stock boot.img and writes the chain-load image."""
+    if len(sys.argv) != 4:
+        sys.exit("usage: build-chainload-img.py <u-boot.bin> <stock boot.img> <output>")
+    uboot_path, stock_path, out_path = map(Path, sys.argv[1:])
+    with stock_path.open("rb") as stock:
+        header = bytearray(stock.read(V0_HEADER_SIZE))
+        if len(header) != V0_HEADER_SIZE:
+            sys.exit("truncated stock boot header")
+        if header[:8] != b"ANDROID!":
+            sys.exit("stock image has no Android boot magic")
+        kernel_size, ramdisk_size, second_size = struct.unpack_from("<I4xI4xI", header, 8)
+        page_size, header_version = struct.unpack_from("<II", header, 36)
+        if header_version != 0:
+            sys.exit("expected a v0 stock boot image")
+        if page_size not in PAGE_SIZES:
+            sys.exit(f"unsupported stock boot page size: {page_size}")
+        if not kernel_size:
+            sys.exit("stock boot image has no kernel")
 
-    second_off = page_size + align(kernel_size, page_size) + align(ramdisk_size, page_size)
-    second = stock[second_off : second_off + second_size]
-    assert len(second) == second_size, "stock resource image (second stage) not found"
-    assert second[:4] == b"RSCE", "stock resource image (second stage) not found"
+        second_off = page_size + align(kernel_size, page_size) + align(ramdisk_size, page_size)
+        if second_off + second_size > min(stock_path.stat().st_size, BOOT_PARTITION_LIMIT):
+            sys.exit("stock payloads exceed the boot image or partition")
+        stock.seek(second_off)
+        second = stock.read(second_size)
+        if len(second) != second_size or not second.startswith(b"RSCE"):
+            sys.exit("missing or invalid stock resource image (second stage)")
 
-    kernel = Path(uboot_path).read_bytes()
-    assert kernel[56:60] == b"ARMd", "u-boot.bin has no arm64 Image header"
+    with uboot_path.open("rb") as uboot:
+        kernel = uboot.read(BOOT_PARTITION_LIMIT)
+    if len(kernel) < 64 or kernel[56:60] != b"ARMd":
+        sys.exit("u-boot.bin has no complete arm64 Image header")
     ramdisk = empty_ramdisk()
+    parts = (kernel, ramdisk, second)
+    image_size = page_size + sum(align(len(part), page_size) for part in parts)
+    if image_size > BOOT_PARTITION_LIMIT:
+        sys.exit(f"chainload image exceeds the {BOOT_PARTITION_LIMIT}-byte stock boot partition")
 
     # Android v0 requires SHA-1 for its image ID, not for authentication.
     digest = hashlib.sha1(usedforsecurity=False)
-    for part in (kernel, ramdisk, second):
+    for part in parts:
         digest.update(part)
         digest.update(struct.pack("<I", len(part)))
-    ident = digest.digest() + b"\0" * 12
 
-    header = (
-        struct.pack(
-            "<8s10I",
-            b"ANDROID!",
-            len(kernel),
-            kernel_addr,
-            len(ramdisk),
-            ramdisk_addr,
-            len(second),
-            second_addr,
-            tags_addr,
-            page_size,
-            0,
-            os_version,
-        )
-        + stock[48:576]  # name + kernel command line, inherited
-        + ident
-        + stock[608:page_size]  # extra command line + padding, inherited
-    )
-    img = (
-        header
-        + kernel.ljust(align(len(kernel), page_size), b"\0")
-        + ramdisk.ljust(align(len(ramdisk), page_size), b"\0")
-        + second
-    )
-    assert len(img) <= BOOT_PARTITION_LIMIT, (
-        f"chainload image is {len(img)} bytes, over the "
-        f"{BOOT_PARTITION_LIMIT}-byte stock boot partition"
-    )
-    Path(out_path).write_bytes(img)
-    print(
-        f"chainload image: {len(img)} bytes "
-        f"(kernel {len(kernel)}, ramdisk {len(ramdisk)}, second {len(second)})"
-    )
+    # Inherit the v0 fields, replacing only the changed sizes and image ID.
+    struct.pack_into("<I", header, 8, len(kernel))
+    struct.pack_into("<I", header, 16, len(ramdisk))
+    header[576:608] = digest.digest().ljust(32, b"\0")
+    with out_path.open("wb") as output:
+        for part in (header, *parts):
+            output.write(part.ljust(align(len(part), page_size), b"\0"))
+    print(f"chainload image: {image_size} bytes (kernel {len(kernel)}, ramdisk {len(ramdisk)}, second {len(second)})")
 
 
 if __name__ == "__main__":

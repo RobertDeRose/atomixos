@@ -275,8 +275,12 @@ export NIX_DISK_IMAGE="$vm_state_dir/gateway.qcow2"
 exec "$host_runner"
 """
 
+[tasks."build:chainload"]
+description = "Build the separate DP105F Android boot image from the owner's stock boot.img"
+run = "./scripts/nix-with-build-config.sh build .#dp105f.chainload -o result-dp105f-chainload"
+
 [tasks.build]
-description = "Build every artifact for a board into .gcroots/<board>/current, keeping the previous build"
+description = "Build the board package into .gcroots/<board>/current, keeping the previous build"
 usage = """
 flag "--board <board>" help="Target board" required=#true {
   choices "rock64" "cm3" "dp105f"

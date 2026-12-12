@@ -1,7 +1,8 @@
 # Flash an Image
 
-Build a raw `.img` disk image and write it to the device's eMMC (or an SD card) with `mise run flash`, `dd`, or any raw
-disk writer.
+This procedure covers the Rock64 and CM3 gateways. For the [experimental DP105F frame](../dp105f.md),
+follow its backup and recovery procedure first. Its microSD image requires `--board dp105f` and an explicit
+native SD disk. Never write a whole-disk image to the frame's stock eMMC.
 
 ## Build the image
 
@@ -28,8 +29,9 @@ nix build .#cm3.image -o result-cm3-image
 ## Write it to the eMMC
 
 The `flash` task picks the image for you. Without `-i`, it uses `.gcroots/<board>/current/image/`. Without `--board`, it
-uses the only board you have built, and it refuses to guess when both boards have a build, so it never writes a Rock64
-image to a CM3 eMMC by default.
+selects a sole gateway build. Multiple builds and DP105F always require an explicit board for retained images.
+For every board the task rejects recognized stock Android partitions, even with `--yes`. Disconnect the
+frame before flashing a gateway because recovery devices may expose an unreadable or unlabeled disk.
 
 ### macOS
 
@@ -47,7 +49,7 @@ image to a CM3 eMMC by default.
    # Flash the latest build of the only board you have built
    mise run flash /dev/disk4
 
-   # With builds for both boards, choose one
+   # With several builds, choose one
    mise run flash --board cm3 /dev/disk4
 
    # Use a specific image
@@ -63,7 +65,7 @@ to write to the boot disk. It runs `dd` with `bs=4M` and progress output, then s
 ### Linux
 
 ```sh
-# Pick from the removable or USB disks, or name one (add --board when both boards have a build)
+# Pick from the removable or USB disks, or name one (add --board with multiple builds)
 mise run flash
 mise run flash -y /dev/sdb
 
@@ -83,7 +85,7 @@ RAID, is mounted or is swap, or when it carries a `zfs_member`, `LVM2_member`, `
 
 ### USB mass storage
 
-When a board exposes its eMMC through U-Boot USB mass storage (`START_UMS` or `ums 0 mmc 0`), any eject from the host
+When a gateway exposes its eMMC through U-Boot USB mass storage (`START_UMS` or `ums 0 mmc 0`), any eject from the host
 ends `ums`. U-Boot reports `CTRL+C - Operation aborted`, and the disk disappears. On macOS, the "disk not readable"
 dialog ejects the disk if you choose **Eject**, so choose **Ignore** and let the flash task unmount it. The task's own
 eject at the end also ends `ums`. A `START_UMS` or reset-button session then resets the board into the new image; a

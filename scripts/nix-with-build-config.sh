@@ -49,6 +49,18 @@ if [[ -n "$password" ]]; then
 	impure=true
 fi
 
+# Git-backed flakes exclude ignored files even during impure evaluation.
+# Only explicit frame outputs can read the owner's selected firmware files.
+unset ATOMIXOS_DP105F_FIRMWARE
+for argument in "$@"; do
+	case "$argument" in
+	.#dp105f | .#dp105f.* | .#nixosConfigurations.dp105f.*)
+		export ATOMIXOS_DP105F_FIRMWARE="$repo_root/firmware/dp105f"
+		impure=true
+		;;
+	esac
+done
+
 if [[ "$impure" == true ]]; then
 	exec nix "$@" --impure
 fi
