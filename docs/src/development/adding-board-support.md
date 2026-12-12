@@ -39,8 +39,13 @@ The module then sets the board-specific parts:
 | WAN port           | `atomixos.network.wanLinkMatch`, usually the onboard NIC's platform `Path`                          |
 | Watchdog           | a udev rule that links the SoC watchdog to `/dev/watchdog-internal`                                 |
 
-Use fixed eMMC device paths rather than partition labels: every AtomixOS image has the same GPT labels, so a label could
-resolve to an SD card or USB stick. The partition layout itself comes from `nix/partition-layout.nix` and is the same on
+Choose health checks for the device role. A kiosk can run without a LAN adapter. Verify removable media
+by controller and card type before repartitioning. Keep the environment outside both update slots and
+ensure PREBOOT and the boot script expose the same AtomixOS disk.
+
+Use fixed device paths with explicit aliases instead of partition labels because every AtomixOS image
+has the same GPT labels. A label could resolve to an SD card or USB stick.
+ The partition layout itself comes from `nix/partition-layout.nix` and is the same on
 every board; [Partition Layout](../architecture/partition-layout.md) explains it. [Network
 Topology](../architecture/network-topology.md#nic-naming) explains how `wanLinkMatch` names the WAN port `wan`.
 
@@ -62,7 +67,8 @@ In `flake.nix`:
 
 1. Add `nixosConfigurations.<board>`, with `./modules/base.nix`, `./modules/build-configuration.nix`, and the new
    hardware module, following `nixosConfigurations.cm3`.
-2. Add a `boards.<board>` entry with:
+2. For a separate boot chain, set `installBootloader = false` to omit the raw loaders. Keep any owner-provided
+   boot image outside the shared link farm. Add a `boards.<board>` entry with:
    - `nixosConfig`, the board's NixOS configuration;
    - `uboot`, the new bootloader package;
    - `bootScript`, with the serial console and `earlycon` in `bootargsBase`, the reset-button GPIO in
@@ -77,7 +83,7 @@ Add `<board>` to:
 
 - the `--board` choices of `build`, `build:squashfs`, `build:rauc-bundle`, and `build:boot-script` in `mise.toml`;
 - the board check in `scripts/build.sh`;
-- the `--board` choices and the board list in `.mise/tasks/flash`.
+- the `--board` choices and the board list in `.mise/tasks/flash/_default`.
 
 ## 6. Test it
 

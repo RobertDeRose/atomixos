@@ -3,26 +3,8 @@
  * Device tree for the C-Link CL-RK3326-DP105F V1.3 board in the Pastigio
  * FRAME156 photo frame (Rockchip RK3326).
  *
- * Adapted from the stock Android device tree for this unit: panel timings,
- * GPIO assignments, regulator voltages and the I2C device roster are the
- * stock values. Android/vendor-only nodes (fiq-debugger, vendor storage,
- * the stock gslX680 and pwm fan-style nodes, the disabled PIR input) are
- * omitted. The display chain is MIPI-DSI -> Lontium LT8911EXB bridge ->
- * LVDS panel; the panel node describes the timings the bridge is
- * programmed with, following the panel-dpi pattern.
- *
- * Hardware notes for later work (not wired up here):
- * - The STK3410 ambient light sensor (I2C1, 0x48) is populated and was
- *   bound under stock, but mainline has no driver for it: the stk3310
- *   family IIO driver checks the chip ID at probe and does not list the
- *   stk3410. The node is present so the sensor is not lost; it stays
- *   inert until a driver exists. Its proximity function was disabled in
- *   the stock tree (the IR LED may not even be populated) and is
- *   deliberately not described here.
- * - The SoC exposes further I2S controllers and a PDM block (the EVB
- *   design this board derives from is a voice-assistant board). Whether
- *   the DP105F routes them to anything is unconfirmed, so only the
- *   CS4344 playback path on I2S0 is described.
+ * Panel timings, GPIOs and regulator voltages come from the stock Android
+ * tree. The LT8911EXB driver programs an eDP output using the panel timings.
  */
 
 /dts-v1/;
@@ -32,6 +14,13 @@
 	model = "Pastigio FRAME156";
 	compatible = "clink,cl-rk3326-dp105f", "rockchip,rk3326-evb-ai-va-v11",
 		     "rockchip,rk3326";
+
+	/* Linux storage paths depend on these aliases. U-Boot uses its own tree. */
+	aliases {
+		mmc0 = &sdmmc;
+		mmc1 = &sdio;
+		mmc2 = &emmc;
+	};
 
 	chosen {
 		stdout-path = "serial2:1500000n8";
@@ -67,13 +56,6 @@
 		compatible = "pwm-backlight";
 		pwms = <&pwm1 0 50000 0>;
 		enable-gpios = <&gpio3 RK_PC0 GPIO_ACTIVE_HIGH>;
-		/* The stock tree's full 0-255 level table and its default
-		 * of 200: brightness stays user-adjustable over the whole
-		 * PWM range through /sys/class/backlight (the image makes
-		 * it writable by the video group and ships brightnessctl),
-		 * so the dashboard, Home Assistant or a night-dimming
-		 * schedule can set it at runtime.
-		 */
 		brightness-levels = <
 				 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
 				 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31
@@ -137,11 +119,7 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&wifi_enable_h>;
 		post-power-on-delay-ms = <100>;
-		/* GPIO0_A2 is the RK915 power enable, active high; the
-		 * pwrseq reset line is asserted low to power the chip, so
-		 * the GPIO is described active-low like other Rockchip
-		 * boards with this chip.
-		 */
+		/* Asserting reset drives the active-high WiFi enable low. */
 		reset-gpios = <&gpio0 RK_PA2 GPIO_ACTIVE_LOW>;
 	};
 
@@ -183,31 +161,8 @@
 		regulator-name = "vcc_sd";
 		regulator-min-microvolt = <3300000>;
 		regulator-max-microvolt = <3300000>;
-		enable-active-high;
 		gpio = <&gpio3 RK_PB7 GPIO_ACTIVE_LOW>;
 		startup-delay-us = <100000>;
-	};
-
-	sound {
-		compatible = "simple-audio-card";
-		simple-audio-card,name = "rockchip,cs4344";
-		simple-audio-card,format = "i2s";
-		/* The stock card sets bitclock inversion and mclk-fs 256. */
-		simple-audio-card,bitclock-inversion;
-		simple-audio-card,mclk-fs = <256>;
-
-		simple-audio-card,cpu {
-			sound-dai = <&i2s0>;
-		};
-
-		simple-audio-card,codec {
-			sound-dai = <&cs4344>;
-		};
-	};
-
-	cs4344: cs4344 {
-		compatible = "cirrus,cs4344";
-		#sound-dai-cells = <0>;
 	};
 };
 
@@ -234,11 +189,13 @@
 &dsi {
 	status = "okay";
 
-	port@1 {
-		reg = <1>;
+	ports {
+		port@1 {
+			reg = <1>;
 
-		dsi_out_bridge: endpoint {
-			remote-endpoint = <&bridge_in>;
+			dsi_out_bridge: endpoint {
+				remote-endpoint = <&bridge_in>;
+			};
 		};
 	};
 };
@@ -377,10 +334,7 @@
 &i2c1 {
 	status = "okay";
 
-	/* Lontium LT8911EXB MIPI-DSI to LVDS bridge, stock address 0x29.
-	 * Reset is GPIO3_C5; the bridge driver requires a vdd supply, and
-	 * the stock tree powers the bridge domain from the 1.8 V rail.
-	 */
+	/* The LT8911EXB uses the 1.8 V rail and GPIO3_C5 for reset. */
 	bridge: bridge@29 {
 		compatible = "lontium,lt8911exb";
 		reg = <0x29>;
@@ -437,14 +391,7 @@
 		reg = <0x4c>;
 	};
 
-	/* HYM8563 RTC, stock address 0x51, interrupt GPIO0_B5. It never
-	 * bound under the stock firmware (no /dev/rtc existed), but the
-	 * chip is populated and the mainline driver exists, so it is
-	 * enabled here alongside the RK805's internal RTC (which the MFD
-	 * registers unconditionally). Which of them can wake the board
-	 * from power-off for a sleep/wake schedule is unproven on this
-	 * hardware; see the board guide.
-	 */
+	/* The external HYM8563 shares the board with the RK805 RTC. */
 	hym8563: rtc@51 {
 		compatible = "haoyu,hym8563";
 		reg = <0x51>;
@@ -456,23 +403,12 @@
 		#clock-cells = <0>;
 	};
 
-	/* STK3410 ambient light sensor, stock address 0x48. Enabled in
-	 * the stock tree and populated on the board, but mainline has no
-	 * stk3410 driver yet (the stk3310 family driver rejects its chip
-	 * ID), so this node is inert for now: it reserves the address and
-	 * keeps the sensor visible for the auto-brightness work that the
-	 * adjustable PWM backlight enables later. The chip's proximity
-	 * function was disabled in the stock tree and stays undescribed.
-	 */
+	/* The mainline STK3310 driver does not accept the STK3410 chip ID. */
 	als: light-sensor@48 {
 		compatible = "sensortek,stk3410";
 		reg = <0x48>;
 		status = "okay";
 	};
-};
-
-&i2s0 {
-	status = "okay";
 };
 
 &io_domains {
@@ -519,10 +455,11 @@
 };
 
 &sdio {
-	/* The frame's cards were not characterised; framarchy had to drop
-	 * a flaky card to 25 MHz on the sibling board. Keep the dtsi
-	 * defaults and revisit if SDIO proves unstable on this unit.
-	 */
+	#address-cells = <1>;
+	#size-cells = <0>;
+	mmc-pwrseq = <&sdio_pwrseq>;
+	non-removable;
+	cap-sdio-irq;
 	status = "okay";
 
 	wifi: wifi@1 {
@@ -542,6 +479,12 @@
 
 &tsadc {
 	hw-tshut-mode = <0>;
+	status = "okay";
+};
+
+&uart2 {
+	/* UART2 mode 0 shares GPIO1_D2 and GPIO1_D3 with SD data lines. */
+	pinctrl-0 = <&uart2m1_xfer>;
 	status = "okay";
 };
 
@@ -567,14 +510,19 @@
 };
 
 &usb20_otg {
-	/* OTG, not peripheral-only: the port must stay able to host a
-	 * USB camera/microphone later, and U-Boot's UMS recovery uses it
-	 * as a device. The stock firmware ran it in device mode for ADB.
-	 */
-	dr_mode = "otg";
+	/* Only U-Boot uses device mode for recovery. */
+	dr_mode = "host";
 	status = "okay";
 };
 
 &vopb {
+	status = "okay";
+};
+
+&vopb_mmu {
+	status = "okay";
+};
+
+&wdt {
 	status = "okay";
 };

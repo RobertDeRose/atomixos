@@ -9,21 +9,10 @@
 let
   inherit (pkgs) lib;
   cm3 = self.nixosConfigurations.cm3.config;
-  ubootConfigLines = map lib.trim (lib.splitString "\n" cm3.atomixos.ubootEnvTools.extraConfig);
-  ubootConfig =
-    name:
-    lib.removePrefix "CONFIG_${name}=" (
-      lib.findFirst (
-        line: lib.hasPrefix "CONFIG_${name}=" line
-      ) (throw "uboot-cm3 extraConfig lacks CONFIG_${name}") ubootConfigLines
-    );
+  uboot = self.packages.${pkgs.stdenv.hostPlatform.system}.cm3.uboot;
+  inherit (import ./uboot-settings.nix { inherit lib uboot; }) ubootConfig enabledSettings;
   fwEnvConfig = cm3.environment.etc."fw_env.config".text;
   fwEnvLines = builtins.filter (line: line != "") (map lib.trim (lib.splitString "\n" fwEnvConfig));
-  uboot = self.packages.${pkgs.stdenv.hostPlatform.system}.cm3.uboot;
-  # Settings the resolved .config must carry verbatim (=n may also be absent).
-  enabledSettings = builtins.filter (
-    line: lib.hasPrefix "CONFIG_" line && !(lib.hasSuffix "=n" line)
-  ) ubootConfigLines;
   envSize = ubootConfig "ENV_SIZE";
   # `_RUT_OH_` without a password, and with a required one, built in or missing.
   # Each fixture forces both options, so build.toml policy cannot change them.

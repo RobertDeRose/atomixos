@@ -1,8 +1,8 @@
 diff --git a/drivers/gpu/drm/bridge/Kconfig b/drivers/gpu/drm/bridge/Kconfig
-index a250afd8d..6c7b6dae0 100644
+index 39385deaf..51d55f11c 100644
 --- a/drivers/gpu/drm/bridge/Kconfig
 +++ b/drivers/gpu/drm/bridge/Kconfig
-@@ -141,6 +141,16 @@ config DRM_LONTIUM_LT8912B
+@@ -148,6 +148,16 @@ config DRM_LONTIUM_LT8912B
  	  Say M here if you want to support this hardware as a module.
  	  The module will be named "lontium-lt8912b".
  
@@ -20,10 +20,10 @@ index a250afd8d..6c7b6dae0 100644
  	tristate "Lontium LT9211 DSI/LVDS/DPI bridge"
  	depends on OF
 diff --git a/drivers/gpu/drm/bridge/Makefile b/drivers/gpu/drm/bridge/Makefile
-index c7dc03182..d545865a6 100644
+index 909c21cc3..bf4bd3aa8 100644
 --- a/drivers/gpu/drm/bridge/Makefile
 +++ b/drivers/gpu/drm/bridge/Makefile
-@@ -13,6 +13,7 @@ obj-$(CONFIG_DRM_I2C_NXP_TDA998X) += tda998x.o
+@@ -14,6 +14,7 @@ obj-$(CONFIG_DRM_I2C_NXP_TDA998X) += tda998x.o
  obj-$(CONFIG_DRM_ITE_IT6263) += ite-it6263.o
  obj-$(CONFIG_DRM_ITE_IT6505) += ite-it6505.o
  obj-$(CONFIG_DRM_LONTIUM_LT8912B) += lontium-lt8912b.o
@@ -33,10 +33,10 @@ index c7dc03182..d545865a6 100644
  obj-$(CONFIG_DRM_LONTIUM_LT9611UXC) += lontium-lt9611uxc.o
 diff --git a/drivers/gpu/drm/bridge/lontium-lt8911exb.c b/drivers/gpu/drm/bridge/lontium-lt8911exb.c
 new file mode 100644
-index 000000000..695ba8b91
+index 000000000..61f45913b
 --- /dev/null
 +++ b/drivers/gpu/drm/bridge/lontium-lt8911exb.c
-@@ -0,0 +1,551 @@
+@@ -0,0 +1,550 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Lontium LT8911EXB MIPI-DSI to eDP bridge driver
@@ -496,10 +496,9 @@ index 000000000..695ba8b91
 +		return dev_err_probe(dev, PTR_ERR(dsi),
 +				     "failed to create DSI device\n");
 +
-+	/* The chip wants non-burst video with sync events and a continuous clock. */
 +	dsi->lanes = lanes;
 +	dsi->format = MIPI_DSI_FMT_RGB888;
-+	/* As the stock panel node (dsi,flags = 0x803): burst video, LP commands. */
++	/* Match the stock panel flags (0x803): burst video, low-power commands. */
 +	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
 +			  MIPI_DSI_MODE_LPM;
 +	ctx->dsi = dsi;

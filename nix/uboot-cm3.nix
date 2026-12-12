@@ -93,7 +93,7 @@
     CONFIG_EFI_LOADER=n
     CONFIG_FAT_WRITE=y
   ''
-  + import ./uboot-start-ums.nix;
+  + import ./uboot-start-ums.nix 0;
 }).overrideAttrs
   (old: {
     # Ship the resolved Kconfig: U-Boot silently drops unknown or renamed

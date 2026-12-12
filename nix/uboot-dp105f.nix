@@ -5,12 +5,12 @@
 # starts with booti. It therefore runs with DRAM, clocks and PMIC rails
 # already set up by stock firmware and must not touch them: no PMIC or
 # regulator drivers are compiled in. The AtomixOS system itself is booted
-# from the microSD card (U-Boot mmc 1) with the RAUC bootmeth, and the
-# U-Boot environment lives in a FAT file on the SD boot slot so no stock
-# eMMC layout is ever written.
+# from the microSD card (U-Boot mmc 1). Keep stock eMMC disabled.
 { pkgs }:
 (pkgs.buildUBoot {
   defconfig = "evb-px30_defconfig";
+  # Stock firmware already supplies SPL and TF-A.
+  extraMakeFlags = [ "u-boot.bin" ];
   filesToInstall = [ "u-boot.bin" ];
   extraConfig = ''
     # Packaged as an arm64 Linux Image (header magic "ARMd"), runnable
@@ -22,6 +22,11 @@
     CONFIG_OF_EMBED=y
     CONFIG_OF_SEPARATE=n
 
+    # UART2 mux 0 shares pins with the SD slot.
+    CONFIG_DEBUG_UART_BASE=0xff160000
+    CONFIG_DEBUG_UART_CHANNEL=1
+    CONFIG_BAUDRATE=1500000
+
     # No voltage changes: leave the RK805 rails exactly as stock set them.
     CONFIG_DM_PMIC=n
     CONFIG_PMIC_RK8XX=n
@@ -32,18 +37,6 @@
     CONFIG_VIDEO=n
     CONFIG_NO_NET=y
     CONFIG_USB_EHCI_HCD=n
-
-    # Environment in a FAT file on the SD boot slot (mmc 1, partition 1),
-    # matching atomixos.fwEnvConfig in hardware-dp105f.nix. Never the
-    # eMMC: its GPT belongs to the stock firmware.
-    CONFIG_CMD_SAVEENV=y
-    CONFIG_ENV_IS_NOWHERE=n
-    CONFIG_ENV_IS_IN_FAT=y
-    CONFIG_ENV_FAT_INTERFACE="mmc"
-    CONFIG_ENV_FAT_DEVICE_AND_PART="1:1"
-    CONFIG_ENV_FAT_FILE="uboot.env"
-    CONFIG_ENV_SIZE=0x20000
-    CONFIG_FAT_WRITE=y
 
     # Boot the microSD card only (mmc 1 is the SD slot on this board; the
     # eMMC is mmc 0 and stays with the stock system). Same RAUC contract
@@ -88,10 +81,9 @@
     CONFIG_USB_FUNCTION_ROCKUSB=n
 
     # ── Boot watchdog ───────────────────────────────────────────────────
-    # Start the SoC DesignWare watchdog (ff1a0000) here and leave it
+    # Start the SoC DesignWare watchdog (ff1e0000) here and leave it
     # running into the kernel, like the other Rockchip boards, so a
-    # stalled boot still resets and spends a RAUC try. 44 s is the same
-    # 2^30-cycle period the CM3 comment derives.
+    # stalled boot still resets and spends a RAUC try. The timeout is rounded to the hardware's supported period.
     CONFIG_WDT=y
     CONFIG_CMD_WDT=y
     CONFIG_DESIGNWARE_WATCHDOG=y
@@ -103,7 +95,8 @@
 
     CONFIG_EFI_LOADER=n
   ''
-  + import ./uboot-start-ums.nix;
+  + (import ./dp105f-env.nix { }).extraConfig
+  + import ./uboot-start-ums.nix 1;
 }).overrideAttrs
   (old: {
     # Give LINUX_KERNEL_IMAGE_HEADER a prompt so extraConfig can set it
@@ -111,6 +104,16 @@
     # grep fails the build loudly if a future U-Boot renames the symbol
     # or gives it a prompt of its own.
     postPatch = (old.postPatch or "") + ''
+      # The EVB tree is embedded in U-Boot and separate from Linux's DTB.
+      # Prevent boot-device detection from redirecting saveenv to eMMC.
+      cat >>arch/arm/dts/px30-u-boot.dtsi <<'DTS'
+      / { chosen { stdout-path = "serial2:1500000n8"; }; };
+      &uart2 { pinctrl-0 = <&uart2m1_xfer>; status = "okay"; };
+      &uart5 { status = "disabled"; };
+      &emmc { status = "disabled"; };
+      &sdio { status = "disabled"; };
+      &wdt { status = "okay"; };
+      DTS
       sed -i "/^config LINUX_KERNEL_IMAGE_HEADER$/,/^\tbool$/ s/^\tbool$/\tbool \"Linux kernel image header\"/" arch/arm/Kconfig
       grep -q 'bool "Linux kernel image header"' arch/arm/Kconfig
     '';
@@ -123,16 +126,23 @@
     # silently drops unknown symbols, and the board check compares it.
     postInstall = (old.postInstall or "") + ''
       python3 - "$out/u-boot.bin" <<'PYEOF'
-      import struct, sys
-      p = sys.argv[1]
-      d = bytearray(open(p, 'rb').read())
-      assert d[56:60] == b'ARMd', 'u-boot.bin has no arm64 Image header'
-      text_offset, image_size = struct.unpack_from('<QQ', d, 8)
-      need = (max(image_size, len(d)) + 4095) // 4096 * 4096
-      struct.pack_into('<Q', d, 16, need)
-      open(p, 'wb').write(d)
-      print(f'u-boot.bin {len(d)} bytes, image_size {image_size} -> {need}')
+      import struct
+      import sys
+      from pathlib import Path
+
+      path = Path(sys.argv[1])
+      data = bytearray(path.read_bytes())
+      if len(data) < 64 or data[56:60] != b"ARMd":
+          sys.exit("u-boot.bin has no complete arm64 Image header")
+      (image_size,) = struct.unpack_from("<Q", data, 16)
+      need = (max(image_size, len(data)) + 4095) // 4096 * 4096
+      if need >= 1 << 64:
+          sys.exit("aligned arm64 Image size exceeds the 64-bit header field")
+      struct.pack_into("<Q", data, 16, need)
+      path.write_bytes(data)
+      print(f"u-boot.bin {len(data)} bytes, image_size {image_size} -> {need}")
       PYEOF
       install -m0444 .config "$out/u-boot.config"
+      install -m0444 dts/dt.dtb "$out/u-boot.dtb"
     '';
   })

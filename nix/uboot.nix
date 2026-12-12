@@ -66,7 +66,7 @@
     # ── FAT write support (for slot_good flag file from Linux) ────────────
     CONFIG_FAT_WRITE=y
   ''
-  + import ./uboot-start-ums.nix;
+  + import ./uboot-start-ums.nix 0;
 }).overrideAttrs
   (old: {
     postPatch = (old.postPatch or "") + ''
