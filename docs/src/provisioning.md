@@ -6,7 +6,8 @@ plus a `files/` directory of payloads that the containers mount.
 
 To get a device ready:
 
-1. [Flash an image](provisioning/flash-image.md) to the eMMC.
+1. [Flash a gateway image](provisioning/flash-image.md) to eMMC. For the [DP105F frame](dp105f.md), use the
+   separate microSD procedure and provide the required WiFi file.
 2. Provision it from one of the sources below.
 3. Change it later through the signed provisioning API, or reprovision it from scratch.
 
@@ -16,8 +17,8 @@ Fleet images take their first configuration from Nixstasis instead; see [Fleet B
 
 On first boot, `first-boot.service` looks for configuration in this order and uses the first one it finds:
 
-1. **`/boot/config.toml`.** After flashing, copy `config.toml` onto the `boot-a` FAT partition. It is read only on the
-   first boot after a fresh flash, so it is never replayed later.
+1. **`/boot/config.toml`.** After flashing, copy `config.toml` onto the `boot-a` FAT partition. Gateways read it only on
+   the first boot after a fresh flash. The DP105F retries incomplete provisioning until first boot succeeds.
 2. **A USB stick.** Plug in a USB storage device with a labeled filesystem that has `config.toml` at its root. USB
    discovery reads only a plain `config.toml`, not a bundle archive.
 3. **The bootstrap console.** If neither seed is present, the device waits for you. Open `http://<device-ip>:8080/` from
@@ -147,16 +148,22 @@ systemctl status atomixos-provision-export.path atomixos-provision-export.timer
 
 ## Reprovision a device
 
-To return a device to the unprovisioned state, wipe `/data` and reboot. The A/B slots are untouched. On the next boot
+For a DP105F, prepare new [frame seeds](dp105f.md#configure-wifi-and-the-dashboard) before wiping `/data`.
+The frame requires its WiFi configuration again and can read a remaining `config.toml` from boot A.
+
+To return a gateway to the unprovisioned state, wipe `/data` and reboot. The A/B slots are untouched. On the next boot
 `/boot/config.toml` is not replayed, so the device takes a USB `config.toml` if one is plugged in, and otherwise waits
 at the bootstrap console on port `8080`.
 
 ## Recover a device
 
+For the [DP105F frame](dp105f.md), use the frame-specific microSD and stock recovery procedure.
+The following eMMC instructions apply to gateways only.
+
 **Rewrite the eMMC over USB.** U-Boot can expose the whole eMMC as a USB mass-storage disk on the board's OTG port, so
 you can [flash a new image](provisioning/flash-image.md) to it from your workstation:
 
-- **Any board, from a running device:** run `boot_to_ums` as root. It sets `START_UMS=1` in the U-Boot environment and
+- **Running gateway** run `boot_to_ums` as root. It sets `START_UMS=1` in the U-Boot environment and
   reboots. U-Boot checks the flag before choosing a slot, so it works even when the selected slot cannot boot.
 - **Rock64, with no login:** hold the reset button from power-on for five seconds. The CM3 has no button trigger; use
   `boot_to_ums`, set `START_UMS=1` from the U-Boot prompt, or

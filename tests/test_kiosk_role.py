@@ -1,0 +1,190 @@
+"""Exercise the kiosk launcher and post-update checks with local doubles."""
+
+import json
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+from shutil import which
+from unittest import skipUnless
+
+
+ROOT = Path(__file__).resolve().parents[1]
+VERIFY = (ROOT / "scripts/os-verification.sh").read_text()
+STUBS = r"""
+rauc() {
+    case "$*" in
+        "status --output-format=json") echo '{"booted":"boot.1","slots":[]}' ;;
+        "status mark-good boot.1") echo confirmed ;;
+        *) return 1 ;;
+    esac
+}
+systemctl() {
+    echo "$*"
+    [[ $1 == is-active && ($3 != "$FAILED" || ${ELAPSED:-0} == 0) ]]
+}
+networkctl() { echo "2 radio wlan no-carrier $SETUP"; }
+ip() {
+    case "$*" in
+        "link show radio") [[ $SETUP != missing ]] ;;
+        "-4 addr show radio")
+            if [[ $LINK == reconnect && ${ELAPSED:-0} != 1 ]]; then
+                echo '    inet 192.0.2.2/24'
+            fi ;;
+        "-4 addr show lan") [[ $LINK == gateway ]] && echo '    inet 172.20.30.1/24' ;;
+        *) return 1 ;;
+    esac
+}
+sleep() { :; }
+"""
+
+
+def verify(role="kiosk", *, failed="", link="offline", setup="configuring"):
+    """Run the real check with two sustained samples and a simulated boot slot."""
+    env = {
+        "PATH": os.environ["PATH"],
+        "ATOMIXOS_VERIFICATION_SUSTAIN_DURATION": "2",
+        "ATOMIXOS_VERIFICATION_CHECK_INTERVAL": "1",
+        "ATOMIXOS_LAN_DEFAULTS_FILE": str(ROOT / "defaults/lan.json"),
+        "ATOMIXOS_WAN_INTERFACE": "radio",
+        "FAILED": failed,
+        "LINK": link,
+        "SETUP": setup,
+    }
+    if role:
+        env["ATOMIXOS_VERIFICATION_ROLE"] = role
+    with tempfile.TemporaryDirectory() as tmp:
+        Path(tmp, "cmdline").write_text("rauc.slot=boot.1\n")
+        script = VERIFY.replace("/proc/cmdline", "cmdline").replace("/data/config/", "./")
+        return subprocess.run(
+            [which("bash") or "/bin/bash", "-s"],
+            input=STUBS + script,
+            env=env,
+            cwd=tmp,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+
+def test_kiosk_without_lan_or_lease():
+    result = verify()
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.count("confirmed") == 1
+    assert "dnsmasq" not in result.stdout
+    assert "lan-gateway" not in result.stdout
+
+
+def test_kiosk_remains_healthy_across_lease_loss_and_recovery():
+    result = verify(link="reconnect")
+    assert result.returncode == 0, result.stderr
+    assert result.stderr.count("WAN address: 192.0.2.2") == 2
+    assert result.stderr.count("has no WAN address") == 1
+
+
+def test_local_service_regression_blocks_confirmation():
+    for service in ("kiosk", "wpa_supplicant-radio", "systemd-networkd", "systemd-resolved"):
+        result = verify(failed=f"{service}.service")
+        assert result.returncode != 0
+        assert "regressed during sustained check" in result.stderr
+        assert "confirmed" not in result.stdout
+
+
+def test_broken_uplink_blocks_confirmation():
+    for setup in ("failed", "missing", "unmanaged", ""):
+        result = verify(setup=setup)
+        assert result.returncode != 0
+        assert "confirmed" not in result.stdout
+
+
+def test_gateway_still_requires_lan_and_gateway_services():
+    result = verify(role="", link="gateway")
+    assert result.returncode == 0, result.stderr
+    assert "confirmed" in result.stdout
+    assert "dnsmasq.service" in result.stdout
+    assert "lan-gateway-apply.service" in result.stdout
+    assert "kiosk.service" not in result.stdout
+    assert "confirmed" not in verify(role="gateway").stdout
+    assert "confirmed" not in verify(role="unknown", link="gateway").stdout
+
+
+def kiosk_service(attribute):
+    """Evaluate one kiosk service attribute with an argument recorder for Chromium."""
+    expression = (
+        r"""
+      (import ./modules/kiosk-dp105f.nix {
+        config.atomixos.kiosk.enable = true;
+        config.atomixos.network.wanInterface = "wan";
+        lib.mkIf = enabled: settings: assert enabled; settings;
+        lib.getExe = package: package;
+        pkgs.cage = "cage";
+        pkgs.chromium = "printf '%s\\n'";
+        pkgs.writeShellScript = name: script: script;
+      }).config.systemd.services.
+    """.strip()
+        + attribute
+    )
+    command = subprocess.check_output(
+        [which("nix-instantiate"), "--store", "dummy://", "--eval", "--strict", "--json", "--expr", expression],
+        cwd=ROOT,
+        text=True,
+    )
+    return json.loads(command)
+
+
+@skipUnless(which("nix-instantiate"), "Seed test needs the Nix evaluator")
+def test_interrupted_seed_preserves_completed_files(tmp_path):
+    """Block confirmation until WiFi is present and retry partial copies."""
+    script = kiosk_service("kiosk-seed.script")
+    script = script.replace("/data/kiosk", "kiosk").replace("/boot", "boot")
+    stubs = """
+        mount() { :; }
+        umount() { :; }
+        sync() { :; }
+        install() {
+            if [[ $1 == -d ]]; then mkdir -p "$4"; else cp "$5" "$6"; fi
+        }
+    """
+    boot = tmp_path / "boot"
+    boot.mkdir()
+    (boot / "dashboard.url").write_text("https://initial.invalid")
+    data = tmp_path / "kiosk"
+    for wifi in (None, "", "network={}"):
+        if wifi is not None:
+            (boot / "wpa_supplicant.conf").write_text(wifi)
+        result = subprocess.run(
+            [which("bash") or "/bin/bash", "-c", stubs + script],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if wifi:
+            assert result.returncode == 0, result.stderr
+        else:
+            assert result.returncode != 0
+            assert "nonempty wpa_supplicant.conf" in result.stderr
+            (data / "dashboard.url").write_text("https://edited.invalid")
+            (data / "wpa_supplicant.conf.new").write_text("partial")
+    assert (data / "dashboard.url").read_text() == "https://edited.invalid"
+    assert (data / "wpa_supplicant.conf").read_text() == "network={}"
+    assert not (data / "wpa_supplicant.conf.new").exists()
+
+
+@skipUnless(which("nix-instantiate"), "Launcher test needs the Nix evaluator")
+def test_dashboard_is_one_literal_argument(tmp_path):
+    """Pass a valid URL to Chromium unchanged as a single argument."""
+    start = kiosk_service("kiosk.serviceConfig.ExecStart")
+    assert start.startswith("cage -s -- ")
+    launcher = start.removeprefix("cage -s -- ").replace("/data/kiosk/dashboard.url", "dashboard.url")
+    url = "https://dashboard.invalid/a%20b%2F%25?name=$USER&other=1#tab"
+    for value, expected in (
+        (None, "about:blank"),
+        (url + "\r\n", url),
+        ("--flag", "about:blank"),
+        ("file:///x", "about:blank"),
+    ):
+        if value is not None:
+            (tmp_path / "dashboard.url").write_text(value)
+        args = subprocess.check_output([which("bash") or "/bin/bash", "-c", launcher], cwd=tmp_path, text=True)
+        assert [arg for arg in args.splitlines() if not arg.startswith("--")] == [expected]

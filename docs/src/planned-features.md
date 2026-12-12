@@ -197,20 +197,12 @@ the human-readable roadmap.
 
 ### DP105F Frame Follow-ups (`dp105f-frame-follow-ups`)
 
-- Overview: The CL-RK3326-DP105F board support boots AtomixOS from microSD behind the stock firmware. These are
-  the known gaps between that first landing and a finished frame product.
-- Remaining work:
-  - Rootfs on the eMMC (today the eMMC stays with the stock system; the port reads it but does not boot from it)
-  - Scheduled power-on/off (sleep/wake) — both RTC candidates are enabled, but wake-from-power-off is unproven
-    on this board, as it is in every public port of this hardware
-  - STK3410 ambient light sensor driver (the device tree node is in place), then auto-brightness on top of the
-    adjustable PWM backlight
-  - GSL3676 touch firmware blob (extraction documented in `firmware/dp105f/README.md`) and on-hardware touch
-    axis calibration
-  - On-hardware bring-up validation of the whole port (panel, touch, WiFi, watchdog handover, RAUC fallback)
-  - Planned peripherals, designed for but not built: an ESP32-class network camera, a MAX98357A-class I2S
-    amplifier with a full-range driver next to or instead of the CS4344 path, and a two-microphone I2S MEMS
-    arrangement (voice plus reference) with echo cancellation/noise suppression in the kiosk audio layer
-    (WebRTC audio processing or PipeWire echo-cancel). USB camera/microphone support is already plug-and-play
-    via the uvcvideo and snd-usb-audio modules.
+- The experimental [DP105F frame](dp105f.md) uses a microSD system and the stock eMMC boot chain.
+- Validate the complete boot and recovery path on hardware, including the controller mapping, serial console,
+  display timing, WiFi association, watchdog handoff, both update directions and rollback.
+- Obtain the matching GSL3676 touch firmware and calibrate the panel axes.
+- Verify the audio codec and its wiring before adding playback. Evaluate microphone and camera support only
+  with selected peripherals and acceptance tests.
+- Investigate scheduled wake and STK3410 ambient light support before adding automatic brightness.
+- Consider eMMC root storage separately from the recoverable stock installation.
 - Suggested first workflow command: `/start-feature dp105f-frame-follow-ups`

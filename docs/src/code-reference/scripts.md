@@ -38,16 +38,22 @@ Copies `boot.vfat` and `rootfs.squashfs`, writes `manifest.raucm`, and signs wit
 
 Assembles the flashable disk image. Called by `nix/image.nix`.
 
-| Input             | Description                 |
-|-------------------|-----------------------------|
-| `@bootPartition@` | Shared boot-slot filesystem |
-| `@squashfs@`      | Squashfs image              |
-| `@uboot@`         | U-Boot package              |
-| `@imageName@`     | Output filename             |
+| Input             | Description                        |
+|-------------------|------------------------------------|
+| `@bootPartition@` | Shared boot-slot filesystem        |
+| `@squashfs@`      | Squashfs image                     |
+| `@uboot@`         | U-Boot package or empty for DP105F |
+| `@imageName@`     | Output filename                    |
 
-Creates a sparse image, writes `idbloader.img` at sector 64 and `u-boot.itb` at sector 16384, creates the GPT from the
-shared partition layout, and writes `boot.vfat` to `boot-a` and the squashfs to `rootfs-a`. Slot B and `/data` are
-created by initrd `systemd-repart` on first boot.
+Creates a sparse image with the shared GPT layout, `boot.vfat` in `boot-a` and squashfs in `rootfs-a`.
+Gateways also receive `idbloader.img` at sector 64 and `u-boot.itb` at sector 16384. The DP105F leaves
+both offsets empty. Initrd `systemd-repart` creates slot B and `/data` on first boot.
+
+### build-chainload-img.py
+
+For [DP105F](../dp105f.md), `nix/chainload-dp105f.nix` packages the mainline U-Boot binary as the kernel
+in an Android v0 boot image. The packer validates the stock header and resource bounds, preserves the stock
+resources and rejects output that cannot fit the original partition. Use only with the stock `boot` partition.
 
 ### boot.cmd
 
@@ -58,11 +64,11 @@ selected a slot and decremented its tries. A `START_UMS=1` request is normally h
 
 1. Echo `AtomixOS build: <buildId>` on the serial console.
 2. Default `devnum` to `0` when U-Boot did not set it.
-3. If `START_UMS=1`, clear it, save the environment, and run `ums` so the OTG port exposes the full eMMC.
+3. If `START_UMS=1`, clear it, save the environment, and run `ums` so the OTG port exposes gateway eMMC or frame microSD.
 4. On Rock64 only, if the reset button (Linux `gpiochip3` line 4, U-Boot GPIO `100`) is held for 5 seconds, run `ums`.
-   CM3 builds leave the recovery pin empty.
-5. On Rock64, override `ramdisk_addr_r=0x08000000` so the initrd does not overlap the relocated kernel; the CM3 keeps
-   the U-Boot default.
+   CM3 and DP105F leave the recovery pin empty.
+5. Rock64 sets `ramdisk_addr_r=0x08000000` to clear the relocated kernel. DP105F uses `0x0a800000` to
+   clear reserved firmware RAM. CM3 keeps the U-Boot default.
 6. Read the RAUC bootmeth variables for the selected boot and root partitions, then set `rauc.slot` and
    `atomixos.lowerdev`.
 7. Load `Image`, the board's DTB, and `initrd` from the boot partition. If any load fails, print the first failing file
@@ -83,14 +89,14 @@ First-boot provisioning and slot confirmation, run by `first-boot.service`.
 1. Exit if `/data/.completed_first_boot` exists.
 2. Find provisioning input: a valid existing `/data/config/config.toml`, then `/boot/config.toml` on a fresh flash,
    then `config.toml` on USB media (searched by label and partition label), and otherwise wait for the bootstrap web
-   console. On a fresh flash it mounts `/boot` read-only from its fstab entry to read the seed and unmounts it right
-   after, since `/boot` is otherwise never mounted. If that mount still fails after three tries, first boot fails
-   instead of taking another source, because a later boot no longer counts as a fresh flash and would skip the seed.
+   console. The DP105F also checks boot A on retries (`ATOMIXOS_RETRY_BOOT_SEED=1`). Its kiosk service
+   requires a nonempty WiFi file before confirmation. The script mounts `/boot` read-only while reading the
+   seed and fails after three unsuccessful mount attempts.
 3. Validate the config and import it into `/data/config/`.
 4. Apply managed users, then render and sync rootful and rootless Quadlet units and restart LAN apply and provisioned
    firewall apply. A failed LAN or firewall apply, or a failed sync with required units, stops before slot
    confirmation.
-5. When RAUC is enabled, seed a missing SPI boot environment and mark the current slot good.
+5. When RAUC is enabled, initialize missing boot environment variables and mark the current slot good.
 6. Write a timestamp to `/data/.completed_first_boot`.
 
 ### os-verification.sh
@@ -99,10 +105,11 @@ Health check before committing a slot, run by `os-verification.service` on every
 `jq`, `systemctl`, and `ip` on `PATH`.
 
 1. Read the RAUC slot status; refuse to continue if it cannot be parsed.
-2. Check that `dnsmasq.service` and `chronyd.service` are active.
-3. Check that `lan-gateway-apply.service` and `provisioned-firewall-inbound.service` did not fail.
+2. Check chrony and the services for `ATOMIXOS_VERIFICATION_ROLE`. Gateways require dnsmasq. Kiosks
+   require the display session, WiFi supplicant, networkd and resolved.
+3. Check firewall application and, on gateways, LAN application.
 4. Check `wan`: a missing interface or failed networkd configuration fails; a missing address only warns.
-5. Check that `lan` has the provisioned gateway IP, or `172.20.30.1` without provisioned LAN settings.
+5. On gateways check that `lan` has the provisioned gateway IP, or `172.20.30.1` without provisioned LAN settings.
 6. Check that every unit in `/data/config/health-required.json` is active, rootful or rootless.
 7. Repeat all checks every 5 seconds for 60 seconds (`ATOMIXOS_VERIFICATION_CHECK_INTERVAL`,
    `ATOMIXOS_VERIFICATION_SUSTAIN_DURATION`).
@@ -230,17 +237,17 @@ tasks, are listed in the [Developer Tooling](../development/tooling.md#tasks).
 
 Flashes an image to a disk (macOS and Linux).
 
-| Argument             | Description                                                                     |
-|----------------------|---------------------------------------------------------------------------------|
-| `[disk]`             | Target device (for example `/dev/disk4` on macOS, `/dev/sdb` on Linux)          |
-| `-i, --image <path>` | Image file (default `.gcroots/<board>/current/image`)                           |
-| `--board <board>`    | `rock64` or `cm3`; required when several boards are built and no image is given |
-| `-y, --yes`          | Skip the confirmation prompt                                                    |
+| Argument             | Description                                                            |
+|----------------------|------------------------------------------------------------------------|
+| `[disk]`             | Target device (for example `/dev/disk4` on macOS, `/dev/sdb` on Linux) |
+| `-i, --image <path>` | Image file (default `.gcroots/<board>/current/image`)                  |
+| `--board <board>`    | `rock64`, `cm3` or `dp105f`                                            |
+| `-y, --yes`          | Skip the confirmation prompt                                           |
 
-Without `--image` or `--board` it flashes the only board that has a build, and never guesses between boards, because the
-wrong image writes the wrong bootloader. On macOS it writes to `/dev/rdiskN` for unbuffered I/O, refuses to write to
-the boot disk, and ejects the disk when done. On Linux it only writes unused removable or USB whole disks, and checks
-the target again just before `dd`.
+Without `--image` or `--board` the task selects a sole retained gateway build. A DP105F image requires
+`--board dp105f` and an explicit native SD card. The task rejects Android boot images and recognized stock
+partitions even with `--yes`. It rechecks the target before writing. macOS uses the raw disk and ejects
+it afterward. Linux requires an unused whole disk. See [Flash an image](../provisioning/flash-image.md).
 
 ### flash:maskrom
 

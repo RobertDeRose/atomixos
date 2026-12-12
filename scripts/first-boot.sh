@@ -77,8 +77,8 @@ current_boot_slot() {
 	return 1
 }
 
-is_fresh_flash() {
-	[ -f "$INITRD_MARKER" ]
+can_read_boot_seed() {
+	[ -f "$INITRD_MARKER" ] || [ "${ATOMIXOS_RETRY_BOOT_SEED:-0}" = 1 ]
 }
 
 find_usb_config() {
@@ -110,7 +110,7 @@ find_usb_config() {
 
 # /boot is boot slot A, which RAUC overwrites while slot B runs, so it is never
 # mounted at runtime. Mount it read-only from its fstab entry only to read the
-# fresh-flash seed. Where /boot is already mounted or has no fstab entry, read
+# provisioning seed. Where /boot is already mounted or has no fstab entry, read
 # the path as it is.
 BOOT_SEED_MOUNTED=0
 
@@ -263,7 +263,7 @@ discover_and_import_provisioning() {
 		return 0
 	fi
 
-	if is_fresh_flash; then
+	if can_read_boot_seed; then
 		if open_boot_seed; then
 			seed_path="$BOOT_CONFIG_PATH"
 		else

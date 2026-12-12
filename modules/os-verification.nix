@@ -1,5 +1,5 @@
 # OS verification service — post-update health check.
-# Validates device-local gateway services before committing the RAUC slot.
+# Validates device-local services for the configured role before committing the RAUC slot.
 #
 # Only runs AFTER the first boot (when /data/.completed_first_boot exists).
 # On first boot, first-boot.service handles provisioning and marks the slot
@@ -13,6 +13,29 @@
 
 let
   cfg = config.atomixos.rauc;
+  kiosk = config.atomixos.kiosk.enable or false;
+  wan = config.atomixos.network.wanInterface or "wan";
+  dependencies = [
+    "atomixos-apply-users.service"
+    "atomixos-config-recover.service"
+    "data.mount"
+    "provisioned-firewall-inbound.service"
+    "quadlet-sync.service"
+    "rauc.service"
+  ]
+  ++ (
+    if kiosk then
+      [
+        "kiosk.service"
+        "systemd-networkd.service"
+        "systemd-resolved.service"
+        "wpa_supplicant-${wan}.service"
+      ]
+    else
+      [
+        "lan-gateway-apply.service"
+      ]
+  );
   verificationScript = pkgs.writeShellScript "os-verification" (
     builtins.readFile ../scripts/os-verification.sh
   );
@@ -22,24 +45,8 @@ in
 
   systemd.services.os-verification = lib.mkIf cfg.enable {
     description = "OS update verification - local health check";
-    after = [
-      "atomixos-apply-users.service"
-      "atomixos-config-recover.service"
-      "data.mount"
-      "lan-gateway-apply.service"
-      "provisioned-firewall-inbound.service"
-      "quadlet-sync.service"
-      "rauc.service"
-    ];
-    wants = [
-      "atomixos-apply-users.service"
-      "atomixos-config-recover.service"
-      "data.mount"
-      "lan-gateway-apply.service"
-      "provisioned-firewall-inbound.service"
-      "quadlet-sync.service"
-      "rauc.service"
-    ];
+    after = dependencies;
+    wants = dependencies;
     wantedBy = [ "multi-user.target" ];
 
     # Skip on first boot — first-boot.service handles slot confirmation.
@@ -48,10 +55,13 @@ in
     unitConfig.RequiresMountsFor = [ "/data" ];
 
     environment = {
-      ATOMIXOS_WAN_INTERFACE = config.atomixos.network.wanInterface or "wan";
-      ATOMIXOS_LAN_INTERFACE = config.atomixos.network.lanInterface or "lan";
+      ATOMIXOS_VERIFICATION_ROLE = if kiosk then "kiosk" else "gateway";
+      ATOMIXOS_WAN_INTERFACE = wan;
       # A bootloader-started watchdog must be held by systemd before the slot is confirmed.
       ATOMIXOS_REQUIRE_WATCHDOG = if config.atomixos.watchdog.bootloaderStarted then "1" else "0";
+    }
+    // lib.optionalAttrs (!kiosk) {
+      ATOMIXOS_LAN_INTERFACE = config.atomixos.network.lanInterface or "lan";
     };
 
     path = [

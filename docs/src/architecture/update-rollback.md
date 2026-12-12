@@ -31,7 +31,8 @@ sequenceDiagram
 
 ## Boot-Count Mechanism
 
-U-Boot keeps three variables in its environment, which is in SPI flash on ROCK64 and on the eMMC on the CM3:
+U-Boot keeps three variables in its environment, which is in SPI flash on ROCK64 and on eMMC on the CM3.
+The [DP105F frame](../dp105f.md) keeps redundant copies in the microSD boot gap.
 
 | Variable      | Purpose                            | Example |
 |---------------|------------------------------------|---------|
@@ -110,18 +111,23 @@ The boot command and `PREBOOT` are U-Boot's default `bootcmd` and `preboot` vari
 the whole environment on every boot. A saved environment keeps the `bootcmd` and `preboot` of the U-Boot that first
 saved it, so a newer U-Boot's defaults apply only once that environment is reset:
 
+- **DP105F** keeps both environment copies on microSD. Reflashing that card clears them.
 - **CM3:** flashing a new image clears the eMMC environment.
 - **ROCK64:** the environment is in SPI flash, which flashing the eMMC never touches. After flashing a newer U-Boot, run
   `env default bootcmd preboot; saveenv` at the U-Boot prompt to adopt its defaults.
 
 `/boot` is slot A's boot partition, which RAUC overwrites while slot B runs, and RAUC refuses to install to a mounted
-slot. So `/boot` is never mounted at runtime: its fstab entry is `noauto`, and only `first-boot.sh` mounts it,
-read-only, to read the fresh-flash `/boot/config.toml` seed, then unmounts it. It is not an automount, because every
-service started with `ProtectSystem=` would trigger it and could hold slot A mounted while an update runs.
+slot. Its fstab entry uses `noauto`. During initial provisioning `first-boot.sh` mounts it read-only to read
+`/boot/config.toml` and unmounts it. On DP105F, `kiosk-seed.service` first reads WiFi and dashboard settings
+through its own read-only mount. The frame retries interrupted provisioning until the first-boot sentinel
+exists. Automounting would let services with `ProtectSystem=` keep slot A mounted during updates.
 
 ## Health Check Details
 
-`os-verification.service` (`scripts/os-verification.sh`) runs on every boot and checks:
+After first boot, `os-verification.service` (`scripts/os-verification.sh`) checks the local role. The
+[DP105F kiosk](../dp105f.md) requires Cage, the wireless supplicant, networkd and resolved in place of
+the gateway's dnsmasq, LAN address and LAN apply checks. Both roles retain chrony, firewall application,
+WAN interface, required units, stability and any bootloader watchdog checks. The gateway checks follow.
 
 1. **Services:** `dnsmasq` and `chronyd` are active, and `lan-gateway-apply.service` and
    `provisioned-firewall-inbound.service` completed without failing.
@@ -144,17 +150,16 @@ check.
 
 On the ROCK64, hardware watchdog enforcement is off by default and is turned on in `build.toml`, which also picks the
 watchdog device and timeouts; see [Watchdog Backend Selection](../reference/build-configuration.md#watchdog-backend-selection).
-On the CM3, enforcement is always on, because U-Boot starts the watchdog before every kernel (see
+On the CM3 and DP105F, enforcement is always on, because U-Boot starts the watchdog before every kernel (see
 [Boot stalls](#boot-stalls)); `build.toml` still sets its timeouts.
 
 Once stage-2 systemd starts, it is the only process that drives the watchdog. Its runtime timeout resets the board if
 systemd hangs, and its reboot timeout resets the board if a reboot hangs.
 
 If enforcement is on but no usable device exists, `watchdog-device-check.service` logs a warning and exits successfully.
-On the ROCK64, boot and update verification carry on, and RAUC state is not changed. On the CM3, the watchdog is already
-running, so a system whose systemd does not hold it is reset once the kernel stops feeding it. `os-verification`
-therefore also requires that systemd holds a watchdog device on the CM3; otherwise the slot is not confirmed, its tries
-run out, and it falls back like any other failed boot.
+On the ROCK64, boot and update verification continue without changing RAUC state. The CM3 and DP105F
+require systemd to hold the bootloader-started watchdog. Otherwise `os-verification` leaves the slot
+unconfirmed. Once the kernel stops feeding the watchdog, the board resets and uses another boot attempt.
 
 Watchdog resets feed the same boot counter as any other failed boot. U-Boot spends a try on every boot, and
 `os-verification` restores the counter only after a healthy boot, so any slot that resets three boots in a row, whether

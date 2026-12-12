@@ -15,6 +15,7 @@ APP_RUNTIME_USER="${ATOMIXOS_APP_RUNTIME_USER:-appsvc}"
 WAN_INTERFACE="${ATOMIXOS_WAN_INTERFACE:-wan}"
 LAN_INTERFACE="${ATOMIXOS_LAN_INTERFACE:-lan}"
 REQUIRE_WATCHDOG="${ATOMIXOS_REQUIRE_WATCHDOG:-0}"
+ROLE="${ATOMIXOS_VERIFICATION_ROLE:-gateway}"
 
 log() { echo "[os-verification] $*" >&2; }
 
@@ -103,6 +104,10 @@ check_service() {
 	fi
 }
 
+interface_ipv4() {
+	ip -4 addr show "$1" 2>/dev/null | grep -oE 'inet [0-9.]+' | cut -d ' ' -f 2 || true
+}
+
 # A missing WAN interface or failed WAN configuration is an image regression:
 # committing it would strand a device that receives updates over WAN. A missing
 # address is usually an outage (no cable, ISP or DHCP down), so it only warns.
@@ -114,11 +119,11 @@ check_wan_interface() {
 	fi
 	# networkctl columns: IDX LINK TYPE OPERATIONAL SETUP
 	read -r _ _ _ _ setup _ < <(networkctl list --no-legend --no-pager "$WAN_INTERFACE" 2>/dev/null) || true
-	if [ "$setup" = "failed" ]; then
+	if [[ $setup == failed || ($ROLE == kiosk && (-z $setup || $setup == unmanaged)) ]]; then
 		log "  FAIL $WAN_INTERFACE (WAN) network configuration failed"
 		return 1
 	fi
-	ip_addr=$(ip -4 addr show "$WAN_INTERFACE" 2>/dev/null | grep -oP 'inet \K[\d.]+' || true)
+	ip_addr=$(interface_ipv4 "$WAN_INTERFACE")
 	if [ -n "$ip_addr" ]; then
 		log "  OK $WAN_INTERFACE has WAN address: $ip_addr"
 	else
@@ -130,7 +135,7 @@ check_wan_interface() {
 check_lan_gateway_ip() {
 	local expected_ip lan_ip
 	expected_ip="$(read_gateway_ip)"
-	lan_ip=$(ip -4 addr show "$LAN_INTERFACE" 2>/dev/null | grep -oP 'inet \K[\d.]+' || true)
+	lan_ip=$(interface_ipv4 "$LAN_INTERFACE")
 	if [ "$lan_ip" = "$expected_ip" ]; then
 		log "  OK $LAN_INTERFACE is $expected_ip"
 		return 0
@@ -226,12 +231,27 @@ run_health_checks() {
 	local required_units="$1"
 	local system_ok=true
 
-	check_service "dnsmasq.service" || system_ok=false
+	case "$ROLE" in
+	gateway)
+		check_service "dnsmasq.service" || system_ok=false
+		check_apply_unit "lan-gateway-apply.service" || system_ok=false
+		check_lan_gateway_ip || system_ok=false
+		;;
+	kiosk)
+		# Association, DHCP and dashboard availability depend on the site.
+		check_service "kiosk.service" || system_ok=false
+		check_service "wpa_supplicant-$WAN_INTERFACE.service" || system_ok=false
+		check_service "systemd-networkd.service" || system_ok=false
+		check_service "systemd-resolved.service" || system_ok=false
+		;;
+	*)
+		log "FAIL unknown verification role: $ROLE"
+		return 1
+		;;
+	esac
 	check_service "chronyd.service" || system_ok=false
-	check_apply_unit "lan-gateway-apply.service" || system_ok=false
 	check_apply_unit "provisioned-firewall-inbound.service" || system_ok=false
 	check_wan_interface || system_ok=false
-	check_lan_gateway_ip || system_ok=false
 	check_required_units "$required_units" || system_ok=false
 	check_watchdog_held || system_ok=false
 

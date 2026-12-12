@@ -1,10 +1,4 @@
-# Kiosk session for the DP105F frame: the board exists to show a
-# dashboard, so on top of the gateway system it runs a cage + Chromium
-# session on the panel. The Nixstasis client from the base system is
-# the remote-access path; this module is only the local display.
-#
-# The kiosk user is in the video group (the backlight is writable by
-# that group, see hardware-dp105f.nix) and the input group (touch).
+# Local dashboard session and WiFi association for the DP105F frame.
 {
   config,
   lib,
@@ -13,70 +7,152 @@
 }:
 let
   cfg = config.atomixos.kiosk;
+  wan = config.atomixos.network.wanInterface;
+  wifiConfig = "/data/kiosk/wpa_supplicant.conf";
+  dashboard = "/data/kiosk/dashboard.url";
+  seedConsumers = [
+    "first-boot.service"
+    "kiosk.service"
+    "wpa_supplicant-${wan}.service"
+  ];
+
+  # Keep the URL out of systemd's specifier and environment expansion.
+  browser = pkgs.writeShellScript "kiosk-chromium" ''
+    url=about:blank
+    if [[ -r ${dashboard} ]]; then
+      candidate=$(<${dashboard})
+      candidate=''${candidate%$'\r'}
+      if [[ $candidate =~ ^https?://[^/?#[:space:]][^[:space:]]*$ ]]; then
+        url=$candidate
+      fi
+    fi
+    exec ${lib.getExe pkgs.chromium} --ozone-platform=wayland --kiosk \
+      --no-first-run --noerrdialogs --disable-infobars \
+      --disable-session-crashed-bubble --start-fullscreen "$url"
+  '';
 in
 {
-  options.atomixos.kiosk = {
-    enable = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = "Run the dashboard kiosk session on the frame's panel.";
-    };
-    url = lib.mkOption {
-      type = lib.types.str;
-      default = "http://10.0.0.207:8099/";
-      description = ''
-        Page the kiosk displays. The default is the frame dashboard
-        served on the home network; point it at any dashboard URL.
-      '';
-    };
+  options.atomixos.kiosk.enable = lib.mkOption {
+    type = lib.types.bool;
+    default = true;
+    description = "Run WiFi association and the dashboard kiosk session on the frame.";
   };
 
   config = lib.mkIf cfg.enable {
     hardware.graphics.enable = true;
+    fonts.fontconfig.enable = lib.mkForce true;
+    fonts.packages = [ pkgs.dejavu_fonts ];
 
+    users.groups.kiosk = { };
     users.users.kiosk = {
       isNormalUser = true;
+      group = "kiosk";
       description = "Kiosk session";
       extraGroups = [
         "video"
         "input"
+        "render"
       ];
     };
 
-    systemd.services.kiosk = {
-      description = "Dashboard kiosk (cage + Chromium)";
-      wantedBy = [ "multi-user.target" ];
-      wants = [ "network-online.target" ];
-      after = [
-        "network-online.target"
-        "systemd-user-sessions.service"
+    # Keep the seed separate from the atomically replaced /data/config tree.
+    # Restrict the FAT files even during first-boot's later config.toml mount.
+    fileSystems."/boot".options = [ "umask=0077" ];
+    systemd.tmpfiles.rules = [
+      "z ${wifiConfig} 0640 root wpa_supplicant -"
+      "z ${dashboard} 0640 root kiosk -"
+    ];
+    # Repart may already have created boot B when provisioning is interrupted.
+    # Retry both sets of FAT seeds until first-boot records success on /data.
+    systemd.services.first-boot.environment.ATOMIXOS_RETRY_BOOT_SEED = "1";
+    systemd.services.kiosk-seed = {
+      description = "Import initial dashboard and WiFi settings";
+      before = seedConsumers;
+      requiredBy = seedConsumers;
+      unitConfig = {
+        ConditionPathExists = "!/data/.completed_first_boot";
+        RequiresMountsFor = [ "/data" ];
+      };
+      path = [
+        pkgs.coreutils
+        pkgs.util-linux
       ];
       serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        PrivateMounts = true;
+      };
+      script = ''
+        set -euo pipefail
+        install -d -m 0711 /data/kiosk
+        mount -o ro /boot
+        import_seed() {
+          local target=$1 group=$2 source
+          source="/boot/''${target##*/}"
+          if [[ ! -s "$target" && -f "$source" && -s "$source" ]]; then
+            install -m 0640 -g "$group" "$source" "$target.new"
+            mv -f "$target.new" "$target"
+          fi
+        }
+        import_seed ${wifiConfig} wpa_supplicant
+        import_seed ${dashboard} kiosk
+        umount /boot
+        if [[ ! -s ${wifiConfig} ]]; then
+          echo "Provide a nonempty wpa_supplicant.conf on the first FAT partition." >&2
+          exit 1
+        fi
+        sync -f /data/kiosk
+      '';
+    };
+
+    networking.wireless = {
+      enable = true;
+      interfaces = [ wan ];
+      dbusControlled = false;
+      extraConfig = "p2p_disabled=1";
+      extraConfigFiles = [ wifiConfig ];
+    };
+    systemd.services."wpa_supplicant-${wan}" = {
+      unitConfig.ConditionFileNotEmpty = wifiConfig;
+      unitConfig.RequiresMountsFor = [ "/data" ];
+      serviceConfig = {
+        Restart = "on-failure";
+        RestartSec = "5s";
+      };
+    };
+
+    systemd.services.kiosk = {
+      description = "Dashboard kiosk (Cage + Chromium)";
+      wantedBy = [ "multi-user.target" ];
+      wants = [
+        "network-online.target"
+        "systemd-logind.service"
+      ];
+      after = [
+        "getty@tty1.service"
+        "network-online.target"
+        "systemd-logind.service"
+        "systemd-user-sessions.service"
+      ];
+      conflicts = [ "getty@tty1.service" ];
+      unitConfig.RequiresMountsFor = [ "/data" ];
+      environment.WLR_LIBINPUT_NO_DEVICES = "1";
+      serviceConfig = {
+        Type = "exec";
         User = "kiosk";
-        Group = "kiosk";
         PAMName = "login";
-        TTYPath = "/dev/tty7";
+        TTYPath = "/dev/tty1";
         TTYReset = true;
         TTYVHangup = true;
         TTYVTDisallocate = true;
-        StandardInput = "tty";
+        StandardInput = "tty-fail";
         StandardOutput = "journal";
         StandardError = "journal";
-        UtmpIdentifier = "tty7";
+        UtmpIdentifier = "tty1";
         UtmpMode = "user";
         Restart = "always";
         RestartSec = "5s";
-        ExecStart = lib.concatStringsSep " " [
-          "${lib.getExe pkgs.cage} -s --"
-          (lib.getExe pkgs.chromium)
-          "--kiosk"
-          "--no-first-run"
-          "--noerrdialogs"
-          "--disable-infobars"
-          "--disable-session-crashed-bubble"
-          "--start-fullscreen"
-          cfg.url
-        ];
+        ExecStart = "${lib.getExe pkgs.cage} -s -- ${browser}";
       };
     };
   };

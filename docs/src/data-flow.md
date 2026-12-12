@@ -18,7 +18,7 @@ are in [Runtime Boundaries](runtime-boundaries.md).
 Provisioning imports exactly one operator configuration into `/data/config/`. `first-boot.service` looks for it in this
 order:
 
-1. `/boot/config.toml`, only on a fresh flash.
+1. `/boot/config.toml` on a fresh flash. The [DP105F frame](dp105f.md) also retries incomplete first boots.
 2. A `config.toml` on a USB stick.
 3. Otherwise, the socket-activated bootstrap console, where you upload a `config.toml` or a compressed config bundle.
 

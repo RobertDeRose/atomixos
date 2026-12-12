@@ -31,6 +31,8 @@ modules/
   kernel-config.nix                Shared stripped kernel baseline and Rockchip layer for the boards and QEMU
   hardware-rock64.nix              RK3328 kernel options, device tree, SPI U-Boot env, RAUC slot devices
   hardware-cm3.nix                 Radxa CM3 IO (RK3566) kernel options, device tree, eMMC paths, U-Boot env location
+  hardware-dp105f.nix              RK3326 hardware and microSD A/B slots
+  kiosk-dp105f.nix                 Kiosk settings, WiFi association and local dashboard session
   hardware-rockchip.nix            Settings shared by the Rockchip board modules
   hardware-qemu.nix                QEMU aarch64-virt target for testing
   networking.nix                   NIC naming (.link files), wan/lan networkd config
@@ -50,15 +52,22 @@ nix/
   partition-layout.nix             Shared partition labels, GUIDs, offsets, and sizes
   uboot.nix                        Rock64 U-Boot (SPI env, RAUC bootmeth, UMS)
   uboot-cm3.nix                    Radxa CM3 IO U-Boot (redundant eMMC env, RAUC bootmeth, UMS)
+  uboot-dp105f.nix                 Mainline U-Boot for the stock Android boot chain
+  dp105f-env.nix                   Redundant microSD environment settings for U-Boot and Linux
+  dp105f-input.nix                 Select individual owner-provided files outside the Git snapshot
+  dp105f-firmware.nix              RK915 and optional Silead firmware
+  chainload-dp105f.nix             Separate Android boot image packaging
+  dtb-dp105f.nix                   Compile the board tree against the selected kernel
+  rk915.nix                        Out-of-tree WiFi driver
   uboot-start-ums.nix              Shared U-Boot PREBOOT for START_UMS recovery
   uboot-sandbox.nix                U-Boot sandbox binary for running boot scripts on the build host
   patches/                         Source patches applied to board packages (CM3 U-Boot watchdog clock)
-  rtl815x-firmware.nix             Realtek USB NIC firmware blobs shared by both boards
+  rtl815x-firmware.nix             Realtek USB NIC firmware blobs for Rockchip boards
   boot-partition.nix               Shared boot-slot vfat derivation
   squashfs.nix                     Squashfs image derivation (closureInfo + mksquashfs)
   rauc-bundle.nix                  Multi-slot RAUC bundle derivation
   boot-script.nix                  U-Boot boot.scr compilation
-  image.nix                        Flashable eMMC disk image derivation
+  image.nix                        Shared GPT image builder with optional raw loaders
   tests/                           Evaluation, command, and NixOS VM integration tests
 
 scripts/
