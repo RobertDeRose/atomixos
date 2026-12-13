@@ -33,10 +33,10 @@ index 909c21cc3..bf4bd3aa8 100644
  obj-$(CONFIG_DRM_LONTIUM_LT9611UXC) += lontium-lt9611uxc.o
 diff --git a/drivers/gpu/drm/bridge/lontium-lt8911exb.c b/drivers/gpu/drm/bridge/lontium-lt8911exb.c
 new file mode 100644
-index 000000000..ed899c9f6
+index 000000000..d2543dd82
 --- /dev/null
 +++ b/drivers/gpu/drm/bridge/lontium-lt8911exb.c
-@@ -0,0 +1,562 @@
+@@ -0,0 +1,598 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Lontium LT8911EXB MIPI-DSI to eDP bridge driver
@@ -147,17 +147,32 @@ index 000000000..ed899c9f6
 +	return 0;
 +}
 +
-+static void lt8911exb_dpcd_write(struct lt8911exb *ctx, u32 addr, u8 data)
++static int lt8911exb_dpcd_write(struct lt8911exb *ctx, u32 addr, u8 data)
 +{
-+	lt8911exb_w(ctx, 0xa62b, 0x80 | ((addr >> 16) & 0x0f));
-+	lt8911exb_w(ctx, 0xa62b, (addr >> 8) & 0xff);
-+	lt8911exb_w(ctx, 0xa62b, addr & 0xff);
-+	lt8911exb_w(ctx, 0xa62b, 0x00);	/* length - 1 */
-+	lt8911exb_w(ctx, 0xa62b, data);
-+	lt8911exb_w(ctx, 0xa62c, 0x00);	/* start the AUX transfer */
++	const struct reg_sequence transfer[] = {
++		{ 0xa62b, 0x80 | ((addr >> 16) & 0x0f) },
++		{ 0xa62b, (addr >> 8) & 0xff },
++		{ 0xa62b, addr & 0xff },
++		{ 0xa62b, 0x00 },	/* length - 1 */
++		{ 0xa62b, data },
++		{ 0xa62c, 0x00 },	/* start the AUX transfer */
++	};
++	unsigned int status;
++	int ret;
++
++	ret = lt8911exb_seq(ctx, transfer, ARRAY_SIZE(transfer));
++	if (ret)
++		return ret;
++
 +	msleep(20);
-+	if ((lt8911exb_r(ctx, 0xa625) & 0x0f) != 0x0c)
++	ret = regmap_read(ctx->regmap, 0xa625, &status);
++	if (ret)
++		return ret;
++	if ((status & 0x0f) != 0x0c) {
 +		dev_dbg(ctx->dev, "DPCD write %05x not acknowledged\n", addr);
++		return -EIO;
++	}
++	return 0;
 +}
 +
 +static int lt8911exb_set_timing(struct lt8911exb *ctx,
@@ -239,6 +254,7 @@ index 000000000..ed899c9f6
 +		{ 0xa000, 0x08 }, { 0xa001, 0x00 },
 +	};
 +	u32 pclk = clock_khz / 10;	/* reference driver works in 10 kHz */
++	unsigned int status;
 +	u8 postdiv, pcr_m;
 +	int i, ret;
 +
@@ -287,7 +303,10 @@ index 000000000..ed899c9f6
 +		return ret;
 +	for (i = 0; i < 5; i++) {
 +		usleep_range(5000, 6000);
-+		if (lt8911exb_r(ctx, 0x8737) & 0x02)
++		ret = regmap_read(ctx->regmap, 0x8737, &status);
++		if (ret)
++			return ret;
++		if (status & 0x02)
 +			break;
 +		ret = lt8911exb_seq(ctx, lt8911exb_txpll_retry_seq,
 +				    ARRAY_SIZE(lt8911exb_txpll_retry_seq));
@@ -315,16 +334,19 @@ index 000000000..ed899c9f6
 +	return lt8911exb_seq(ctx, tx, ARRAY_SIZE(tx));
 +}
 +
-+static void lt8911exb_video_check(struct lt8911exb *ctx)
++static int lt8911exb_video_check(struct lt8911exb *ctx)
 +{
++	static const struct reg_sequence meter[] = {
++		{ 0x851d, 0x00 },	/* frequency meter on byte clock */
++		{ 0x8540, 0xf7 }, { 0x8541, 0x30 }, { 0x85a1, 0x82 },
++		{ 0x8109, 0x7d }, { 0x8109, 0xfd },	/* video check reset */
++	};
 +	u32 byteclk = 0;
++	int ret;
 +
-+	lt8911exb_w(ctx, 0x851d, 0x00);	/* frequency meter on byte clock */
-+	lt8911exb_w(ctx, 0x8540, 0xf7);
-+	lt8911exb_w(ctx, 0x8541, 0x30);
-+	lt8911exb_w(ctx, 0x85a1, 0x82);
-+	lt8911exb_w(ctx, 0x8109, 0x7d);	/* video check reset */
-+	lt8911exb_w(ctx, 0x8109, 0xfd);
++	ret = lt8911exb_seq(ctx, meter, ARRAY_SIZE(meter));
++	if (ret)
++		return ret;
 +	msleep(30);
 +
 +	if (lt8911exb_r(ctx, 0x8550) == 0x03)
@@ -338,33 +360,44 @@ index 000000000..ed899c9f6
 +		 (lt8911exb_r(ctx, 0x8576) << 8) | lt8911exb_r(ctx, 0x8577),
 +		 ((lt8911exb_r(ctx, 0xd082) << 8) | lt8911exb_r(ctx, 0xd083)) / 3,
 +		 (lt8911exb_r(ctx, 0xd085) << 8) | lt8911exb_r(ctx, 0xd086));
++	return 0;
 +}
 +
-+static void lt8911exb_link_train(struct lt8911exb *ctx)
++static int lt8911exb_link_train(struct lt8911exb *ctx)
 +{
-+	lt8911exb_w(ctx, 0x85a1, 0x82);	/* eDP scramble mode */
-+	lt8911exb_w(ctx, 0xac00, 0x20);	/* soft link training */
-+	lt8911exb_w(ctx, 0xa62a, 0x01);
++	static const struct reg_sequence start[] = {
++		{ 0x85a1, 0x82 },	/* eDP scramble mode */
++		{ 0xac00, 0x20 },	/* soft link training */
++		{ 0xa62a, 0x01 },
++	};
++	const struct reg_sequence finish[] = {
++		{ 0xac00, 0x60 }, { 0xa62a, 0x00 },
++		{ 0x8107, 0xfe }, { 0x8107, 0xff },
++		{ 0x810a, 0xfc }, { 0x810a, 0xfe },
++		{ 0x851a, ctx->edp_lanes },
++		{ 0xac00, 0x64 }, { 0xac01, 0x0a },
++		{ 0xac0c, 0x85 }, { 0xac0c, 0xc5 },
++	};
++	int ret;
 +
-+	lt8911exb_dpcd_write(ctx, 0x010a, 0x01);
++	ret = lt8911exb_seq(ctx, start, ARRAY_SIZE(start));
++	if (ret)
++		return ret;
++
++	ret = lt8911exb_dpcd_write(ctx, 0x010a, 0x01);
++	if (ret)
++		return ret;
 +	msleep(10);
-+	lt8911exb_dpcd_write(ctx, 0x0102, 0x00);
++	ret = lt8911exb_dpcd_write(ctx, 0x0102, 0x00);
++	if (ret)
++		return ret;
 +	msleep(10);
-+	lt8911exb_dpcd_write(ctx, 0x010a, 0x01);
++	ret = lt8911exb_dpcd_write(ctx, 0x010a, 0x01);
++	if (ret)
++		return ret;
 +	msleep(200);
 +
-+	lt8911exb_w(ctx, 0xac00, 0x60);
-+	lt8911exb_w(ctx, 0xa62a, 0x00);
-+	lt8911exb_w(ctx, 0x8107, 0xfe);
-+	lt8911exb_w(ctx, 0x8107, 0xff);
-+	lt8911exb_w(ctx, 0x810a, 0xfc);
-+	lt8911exb_w(ctx, 0x810a, 0xfe);
-+
-+	lt8911exb_w(ctx, 0x851a, ctx->edp_lanes);
-+	lt8911exb_w(ctx, 0xac00, 0x64);
-+	lt8911exb_w(ctx, 0xac01, 0x0a);
-+	lt8911exb_w(ctx, 0xac0c, 0x85);
-+	lt8911exb_w(ctx, 0xac0c, 0xc5);
++	return lt8911exb_seq(ctx, finish, ARRAY_SIZE(finish));
 +}
 +
 +static int lt8911exb_attach(struct drm_bridge *bridge,
@@ -425,8 +458,11 @@ index 000000000..ed899c9f6
 +		return;
 +	}
 +
-+	lt8911exb_video_check(ctx);
-+	lt8911exb_link_train(ctx);
++	ret = lt8911exb_video_check(ctx);
++	if (!ret)
++		ret = lt8911exb_link_train(ctx);
++	if (ret)
++		dev_err(ctx->dev, "link training failed: %d\n", ret);
 +}
 +
 +static void lt8911exb_atomic_post_disable(struct drm_bridge *bridge,
