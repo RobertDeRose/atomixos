@@ -55,8 +55,8 @@ appliance that you can update remotely without fear of bricking it:
 | Updates           | Full-image RAUC bundles, polled from an update server; hawkBit is not supported                     |
 | Applications      | Podman Quadlets from `config.toml`; image provenance, registry auth, and rollout approval are yours |
 
-AtomixOS configures no wireless interface; the Rock64 kernel is built without Wi-Fi and Bluetooth. New boards are
-added one at a time.
+Rock64 and CM3 gateways use Ethernet and omit WiFi and Bluetooth from their kernels.
+The experimental [DP105F frame](dp105f.md) uses its RK915 WiFi adapter as its only uplink.
 
 ## Where to start
 

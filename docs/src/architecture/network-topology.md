@@ -1,8 +1,11 @@
 # Network Topology
 
-An AtomixOS device sits between two networks. The WAN side reaches the internet and carries management and any
+Rock64 and CM3 gateways sit between two networks. The WAN side reaches the internet and carries management and any
 application traffic you open. The LAN side serves isolated local devices. The device never routes packets between the
 two.
+
+The experimental [DP105F frame](../dp105f.md) uses its RK915 WiFi adapter as `wan` and needs no LAN
+adapter. The two-interface layout below describes the gateways.
 
 ## Interface Roles
 
@@ -25,7 +28,7 @@ flowchart LR
 
 ## WAN Interface (`wan`)
 
-- Always the board's onboard Ethernet: the RK3328 GMAC on ROCK64, GMAC1 on the Radxa CM3 IO board.
+- Uses the onboard Ethernet controller on gateways (RK3328 GMAC on ROCK64, GMAC1 on Radxa CM3 IO).
 - Gets its address, routes, and DNS servers over DHCPv4 through systemd-networkd, unless provisioning sets a static
   configuration.
 - Drops new inbound connections unless provisioning opens specific ports.
@@ -70,8 +73,8 @@ Renaming to a kernel name such as `eth0` fails when another NIC has already take
 port with the LAN name and its open LAN firewall rule. Further USB adapters keep their kernel names (`eth0`, `eth1`, …)
 and can be configured as additional interfaces. QEMU test VMs keep kernel names: `eth0` is WAN and `eth1` is LAN.
 
-Wi-Fi is not supported: AtomixOS configures no wireless interface, and the ROCK64 kernel is built without wireless or
-Bluetooth support.
+The gateway kernels omit WiFi and Bluetooth. On the DP105F, `10-wan` matches the SDIO platform path
+`platform-ff380000.mmc` and names the wireless interface `wan`.
 
 ## Firewall Summary
 

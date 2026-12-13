@@ -36,7 +36,8 @@ The full documentation is published at <https://robertderose.github.io/atomixos/
 
 ## Supported Boards
 
-- Rock64 (RK3328, aarch64)
+- Rock64 (RK3328) and Radxa CM3 IO (RK3566) gateways with Ethernet uplinks
+- Experimental [DP105F frame](docs/src/dp105f.md) (RK3326) with a WiFi uplink, built locally
 
 ## Features
 
@@ -105,7 +106,7 @@ boot stability is fully validated.
 
 The read-only root filesystem contains the full NixOS system closure:
 
-- Stripped Linux 6.19 kernel (RK3328 drivers built-in, WiFi/BT as modules)
+- Board-specific Linux kernel with built-in boot drivers and an RK915 WiFi module on the DP105F
 - systemd, podman, openssh, chrony, dnsmasq, nftables, RAUC
 
 ### Authentication (EN18031)
