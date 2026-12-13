@@ -81,15 +81,15 @@
     CONFIG_USB_FUNCTION_ROCKUSB=n
 
     # ── Boot watchdog ───────────────────────────────────────────────────
-    # Start the SoC DesignWare watchdog (ff1e0000) here and leave it
-    # running into the kernel, like the other Rockchip boards, so a
-    # stalled boot still resets and spends a RAUC try. The timeout is rounded to the hardware's supported period.
+    # Leave the watchdog running into Linux so stalled boots spend a RAUC try.
+    # At 100 MHz, 20 s rounds up to 2^31 ticks (21.47 s). A 44 s request
+    # overflows U-Boot's 32-bit millisecond-to-tick calculation.
     CONFIG_WDT=y
     CONFIG_CMD_WDT=y
     CONFIG_DESIGNWARE_WATCHDOG=y
     CONFIG_WATCHDOG=y
     CONFIG_WATCHDOG_AUTOSTART=y
-    CONFIG_WATCHDOG_TIMEOUT_MSECS=44000
+    CONFIG_WATCHDOG_TIMEOUT_MSECS=20000
     CONFIG_SPL_WATCHDOG=n
     CONFIG_SPL_WDT=n
 

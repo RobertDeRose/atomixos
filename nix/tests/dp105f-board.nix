@@ -9,6 +9,8 @@ let
   dp105f = self.nixosConfigurations.dp105f.config;
   uboot = self.packages.${pkgs.stdenv.hostPlatform.system}.dp105f.uboot;
   inherit (import ./uboot-settings.nix { inherit lib uboot; }) ubootConfig enabledSettings;
+  # The PX30 watchdog counts 100,000 ticks per millisecond at 100 MHz.
+  watchdogTicks = (lib.toInt (ubootConfig "WATCHDOG_TIMEOUT_MSECS")) * 100000;
   fwEnvConfig = dp105f.environment.etc."fw_env.config".text;
   fwEnvLines = builtins.filter (line: line != "") (map lib.trim (lib.splitString "\n" fwEnvConfig));
   kernel = dp105f.boot.kernelPackages.kernel;
@@ -64,6 +66,8 @@ assert lib.hasInfix "bootmeth order rauc;" (ubootConfig "BOOTCOMMAND");
 assert ubootConfig "BOOTMETH_RAUC_PARTITIONS" == "\"1,2 3,4\"";
 # The watchdog starts in the chain-loaded U-Boot.
 assert ubootConfig "WATCHDOG_AUTOSTART" == "y";
+# Round up to the last DesignWare step (2^31 ticks) without overflowing.
+assert watchdogTicks > 1073741824 && watchdogTicks <= 2147483648;
 assert builtins.elem rk915 dp105f.boot.extraModulePackages;
 assert lib.hasInfix "ff1e0000.watchdog" dp105f.services.udev.extraRules;
 assert lib.hasInfix "backlight" dp105f.services.udev.extraRules;
@@ -115,6 +119,7 @@ pkgs.runCommand "test-dp105f-board"
     test "$powerSequence" = "$phandle"
     test "$(fdtget "$linuxDtb" /backlight default-brightness-level)" = 200
     test "$(fdtget "$linuxDtb" /i2c@ff190000/bridge@29 compatible)" = lontium,lt8911exb
+    fdtget "$linuxDtb" /i2c@ff190000/touchscreen@40 touchscreen-swapped-x-y
 
     config=${kernel.dev}/lib/modules/${kernel.modDirVersion}/build/.config
     for symbol in WLAN RESET_GPIO PWRSEQ_SIMPLE INPUT_TOUCHSCREEN INPUT_EVDEV \

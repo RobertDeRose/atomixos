@@ -33,10 +33,10 @@ index 909c21cc3..bf4bd3aa8 100644
  obj-$(CONFIG_DRM_LONTIUM_LT9611UXC) += lontium-lt9611uxc.o
 diff --git a/drivers/gpu/drm/bridge/lontium-lt8911exb.c b/drivers/gpu/drm/bridge/lontium-lt8911exb.c
 new file mode 100644
-index 000000000..61f45913b
+index 000000000..ed899c9f6
 --- /dev/null
 +++ b/drivers/gpu/drm/bridge/lontium-lt8911exb.c
-@@ -0,0 +1,550 @@
+@@ -0,0 +1,562 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Lontium LT8911EXB MIPI-DSI to eDP bridge driver
@@ -220,6 +220,11 @@ index 000000000..61f45913b
 +	{ 0x870c, 0x11 },
 +};
 +
++static const struct reg_sequence lt8911exb_txpll_retry_seq[] = {
++	{ 0x8109, 0xfc }, { 0x8109, 0xfd },
++	{ 0x870c, 0x10 }, { 0x870c, 0x11 },
++};
++
 +static const struct reg_sequence lt8911exb_txphy_seq[] = {
 +	{ 0x8211, 0x00 }, { 0x8213, 0x10 }, { 0x8214, 0x0c }, { 0x8214, 0x08 },
 +	{ 0x8213, 0x20 }, { 0x820e, 0x25 }, { 0x8212, 0xff },
@@ -227,6 +232,12 @@ index 000000000..61f45913b
 +
 +static int lt8911exb_setup(struct lt8911exb *ctx, int lanes, u32 clock_khz)
 +{
++	const struct reg_sequence tx[] = {
++		{ 0xa827, ctx->test_pattern ? 0x50 : 0x10 },
++		{ 0xa817, ctx->bpc6 ? 0x00 : 0x10 },
++		{ 0xa818, ctx->bpc6 ? 0x00 : 0x20 },
++		{ 0xa000, 0x08 }, { 0xa001, 0x00 },
++	};
 +	u32 pclk = clock_khz / 10;	/* reference driver works in 10 kHz */
 +	u8 postdiv, pcr_m;
 +	int i, ret;
@@ -237,23 +248,25 @@ index 000000000..61f45913b
 +		return ret;
 +
 +	if (pclk < 8800) {
-+		lt8911exb_w(ctx, 0x826e, 0x82);	/* pre-div 2: 44-88 MHz */
++		ret = lt8911exb_w(ctx, 0x826e, 0x82);	/* pre-div 2: 44-88 MHz */
 +		postdiv = 0x08;
 +	} else {
-+		lt8911exb_w(ctx, 0x826e, 0x81);	/* pre-div 1: 88-176 MHz */
++		ret = lt8911exb_w(ctx, 0x826e, 0x81);	/* pre-div 1: 88-176 MHz */
 +		postdiv = 0x04;
 +	}
++	if (ret)
++		return ret;
 +	pcr_m = pclk * postdiv / 25 / 100;
 +
 +	ret = lt8911exb_seq(ctx, lt8911exb_dessc_seq,
 +			    ARRAY_SIZE(lt8911exb_dessc_seq));
 +	if (ret)
 +		return ret;
-+	lt8911exb_w(ctx, 0x85b0, ctx->bpc6 ? 0xd0 : 0x00);	/* dither */
 +
 +	/* MIPI RX digital */
 +	{
 +		const struct reg_sequence rx[] = {
++			{ 0x85b0, ctx->bpc6 ? 0xd0 : 0x00 },	/* dither */
 +			{ 0xd000, lanes % 4 },	/* 0 means 4 lanes */
 +			{ 0xd002, 0x08 },	/* settle */
 +			{ 0xd008, 0x00 }, { 0xd00a, 0x12 }, { 0xd00c, 0x40 },
@@ -276,10 +289,10 @@ index 000000000..61f45913b
 +		usleep_range(5000, 6000);
 +		if (lt8911exb_r(ctx, 0x8737) & 0x02)
 +			break;
-+		lt8911exb_w(ctx, 0x8109, 0xfc);
-+		lt8911exb_w(ctx, 0x8109, 0xfd);
-+		lt8911exb_w(ctx, 0x870c, 0x10);
-+		lt8911exb_w(ctx, 0x870c, 0x11);
++		ret = lt8911exb_seq(ctx, lt8911exb_txpll_retry_seq,
++				    ARRAY_SIZE(lt8911exb_txpll_retry_seq));
++		if (ret)
++			return ret;
 +	}
 +	if (i == 5)
 +		dev_warn(ctx->dev, "TX PLL did not lock\n");
@@ -291,16 +304,15 @@ index 000000000..61f45913b
 +
 +	/* eDP TX digital */
 +	if (ctx->test_pattern) {
-+		lt8911exb_w(ctx, 0xa824, 0x50);
-+		lt8911exb_w(ctx, 0xa825, 0x70);
-+		lt8911exb_w(ctx, 0xa827, 0x50);
-+	} else {
-+		lt8911exb_w(ctx, 0xa827, 0x10);
++		static const struct reg_sequence pattern[] = {
++			{ 0xa824, 0x50 }, { 0xa825, 0x70 },
++		};
++
++		ret = lt8911exb_seq(ctx, pattern, ARRAY_SIZE(pattern));
++		if (ret)
++			return ret;
 +	}
-+	lt8911exb_w(ctx, 0xa817, ctx->bpc6 ? 0x00 : 0x10);
-+	lt8911exb_w(ctx, 0xa818, ctx->bpc6 ? 0x00 : 0x20);
-+	lt8911exb_w(ctx, 0xa000, 0x08);
-+	return lt8911exb_w(ctx, 0xa001, 0x00);
++	return lt8911exb_seq(ctx, tx, ARRAY_SIZE(tx));
 +}
 +
 +static void lt8911exb_video_check(struct lt8911exb *ctx)

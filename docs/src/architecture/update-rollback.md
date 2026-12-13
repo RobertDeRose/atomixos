@@ -92,6 +92,10 @@ The 44.7-second period is the hardware step that U-Boot's 44-second request roun
 affected, because the BootROM runs Maskrom before U-Boot and never starts the watchdog, and SPL does not start it
 either.
 
+On the DP105F, the chain-loaded U-Boot requests 20 seconds. At the nominal 100 MHz watchdog clock,
+the hardware rounds this up to 2^31 ticks (about 21.47 seconds). This is the window for Linux to
+take over after U-Boot's last feed.
+
 The ROCK64's U-Boot does not start a watchdog, so a ROCK64 boot that stalls before systemd still waits for a manual
 reset.
 
