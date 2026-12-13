@@ -163,12 +163,32 @@ nixos-lib.runTest {
 
     gateway.succeed("rm -rf /tmp/bootcases/no-systemd-apply /tmp/config-roots/no-systemd-apply /test-state /tmp/no-systemd-bin && mkdir -p /tmp/bootcases/no-systemd-apply /tmp/config-roots/no-systemd-apply /test-state /tmp/no-systemd-bin /etc/atomixos")
     gateway.succeed("rm -rf /boot/config.toml /test-boot-part /etc/atomixos/fresh-flash /data/.completed_first_boot")
-    gateway.succeed("cp /tmp/config-template.toml /boot/config.toml && : >/etc/atomixos/fresh-flash")
     gateway.succeed("ln -s /testbin/rauc /tmp/no-systemd-bin/rauc && ln -s /testbin/fw_printenv /tmp/no-systemd-bin/fw_printenv && ln -s /testbin/fw_setenv /tmp/no-systemd-bin/fw_setenv && ln -s ${pkgs.jq}/bin/jq /tmp/no-systemd-bin/jq && ln -s ${pkgs.python3Minimal}/bin/python3 /tmp/no-systemd-bin/python3 && ln -s ${provisionCli}/bin/first-boot-provision /tmp/no-systemd-bin/first-boot-provision && ln -s ${firstBootScript}/bin/first-boot /tmp/no-systemd-bin/first-boot")
-    gateway.succeed("env PATH=/tmp/no-systemd-bin:${pkgs.coreutils}/bin:${pkgs.bash}/bin:${pkgs.shadow}/bin ATOMIXOS_APPLY_USERS_SCRIPT=${applyUsersScript} ATOMIXOS_CONFIG_ROOT=/tmp/config-roots/no-systemd-apply ATOMIXOS_FIRST_BOOT_SENTINEL=/tmp/bootcases/no-systemd-apply/sentinel ATOMIXOS_BOOT_SLOT=boot.0 ATOMIXOS_USB_SEARCH_DIRS='/test-usb' ATOMIXOS_BOOTSTRAP_HOST=127.0.0.1 ATOMIXOS_INITRD_MARKER=/etc/atomixos/fresh-flash ATOMIXOS_BOOT_CONFIG_PATH=/boot/config.toml first-boot >/tmp/no-systemd-apply.log 2>&1")
-    gateway.succeed("test -f /tmp/bootcases/no-systemd-apply/sentinel")
-    gateway.succeed("test -f /tmp/config-roots/no-systemd-apply/managed-users.json")
+    # Without systemctl the fallback still creates the user, but it cannot
+    # verify demo.service. Keep the promotion pending and the slot unconfirmed.
+    retry_env = (
+        "ATOMIXOS_CONFIG_ROOT=/tmp/config-roots/no-systemd-apply "
+        "ATOMIXOS_FIRST_BOOT_SENTINEL=/tmp/bootcases/no-systemd-apply/sentinel "
+        "ATOMIXOS_BOOT_SLOT=boot.0 ATOMIXOS_USB_SEARCH_DIRS=/test-usb "
+        "ATOMIXOS_BOOT_CONFIG_PATH=/tmp/config-template.toml ATOMIXOS_RETRY_BOOT_SEED=1"
+    )
+    gateway.fail(
+        "env PATH=/tmp/no-systemd-bin:${pkgs.coreutils}/bin:${pkgs.bash}/bin:${pkgs.shadow}/bin:${pkgs.util-linux}/bin "
+        f"ATOMIXOS_APPLY_USERS_SCRIPT=${applyUsersScript} {retry_env} first-boot >/tmp/no-systemd-apply.log 2>&1"
+    )
     gateway.succeed("grep 'systemctl unavailable; applying managed users directly' /tmp/no-systemd-apply.log")
+    gateway.succeed("grep admin /tmp/config-roots/no-systemd-apply/managed-users.json")
+    gateway.succeed("grep -F 'Required services failed: demo.service' /tmp/no-systemd-apply.log")
+    gateway.succeed("test -f /tmp/config-roots/no-systemd-apply.atomixos-promotion-pending")
+    gateway.succeed("test ! -e /tmp/bootcases/no-systemd-apply/sentinel")
+    gateway.succeed("test ! -s /test-state/rauc.log")
+
+    # Reproduce boot recovery and retry with working services.
+    gateway.succeed("first-boot-provision recover /tmp/config-roots/no-systemd-apply")
+    gateway.succeed(f"env PATH=/testbin:/run/current-system/sw/bin {retry_env} first-boot")
+    gateway.succeed("test ! -e /tmp/config-roots/no-systemd-apply.atomixos-promotion-pending")
+    gateway.succeed("test -f /tmp/bootcases/no-systemd-apply/sentinel")
+    gateway.succeed("grep -x 'status mark-good boot.0' /test-state/rauc.log")
 
     gateway.succeed("rm -rf /tmp/bootstrap-invalid-lan-root /test-state && mkdir -p /tmp/bootstrap-invalid-lan-root /test-state")
     gateway.succeed("rm -f /boot/config.toml /etc/atomixos/fresh-flash /tmp/bootstrap-invalid-lan-sentinel")
