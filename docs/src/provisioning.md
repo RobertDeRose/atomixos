@@ -4,6 +4,9 @@ An AtomixOS image ships with no credentials and no operator account. You give ea
 settings, and containers by provisioning it with one `config.toml`, or with a config bundle that holds `config.toml`
 plus a `files/` directory of payloads that the containers mount.
 
+Choose a distinct name for each operator. AtomixOS reserves system account names, including `root`, `appsvc`
+and `kiosk`, on every board. A configuration that declares one of these users fails validation.
+
 To get a device ready:
 
 1. [Flash a gateway image](provisioning/flash-image.md) to eMMC. For the [DP105F frame](dp105f.md), use the

@@ -82,6 +82,7 @@ RESERVED_USERNAMES = frozenset(
         "chrony",
         "daemon",
         "dnsmasq",
+        "kiosk",
         "nobody",
         "root",
         "systemd-network",

@@ -34,7 +34,7 @@ SHELLS = {
 }
 
 # Users that must never be created, modified, or locked by this script.
-PROTECTED_USERS = {"root", "appsvc"}
+PROTECTED_USERS = {"root", "appsvc", "kiosk"}
 
 
 def log(msg: str) -> None:
@@ -230,16 +230,14 @@ def main() -> None:
 
     # Create or update declared users.
     for username, user in users.items():
-        if not valid_username(username) and username not in PROTECTED_USERS:
-            log(f"  skipping invalid username: {username!r}")
+        if not valid_username(username):
+            log(f"  skipping invalid or protected username: {username!r}")
             continue
         is_admin = user.get("isAdmin", False)
         log(f"ensuring user: {username} (admin={is_admin})")
         ensure_user(username, user, previous)
         ensure_authorized_keys_owner(username)
-        # Only track non-protected users in managed state after collision checks pass.
-        if username not in PROTECTED_USERS:
-            current.add(username)
+        current.add(username)
 
     # Lock users that were managed before but are no longer declared.
     removed = previous - current

@@ -152,7 +152,8 @@ Syncs rendered rootful and rootless Quadlet units and starts them, run by `quadl
 ### apply-users.py
 
 Creates managed local users from `/data/config/users.json` with the right groups, and locks users that were removed from
-the config. Runs on every boot and after a config re-apply.
+the config. Runs on every boot and after a config re-apply. The `root`, `appsvc` and `kiosk` accounts stay
+outside managed state.
 
 ### lan-gateway-apply.py
 
