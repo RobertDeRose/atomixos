@@ -1,9 +1,8 @@
 # OS verification service — post-update health check.
 # Validates device-local services for the configured role before committing the RAUC slot.
 #
-# Only runs AFTER the first boot (when /data/.completed_first_boot exists).
-# On first boot, first-boot.service handles provisioning and marks the slot
-# good only when RAUC is enabled.
+# First boot owns initial confirmation and uses just the local kiosk checks
+# on frames. Later boots run the full verification service.
 {
   config,
   lib,
@@ -15,6 +14,12 @@ let
   cfg = config.atomixos.rauc;
   kiosk = config.atomixos.kiosk.enable or false;
   wan = config.atomixos.network.wanInterface or "wan";
+  kioskServices = [
+    "kiosk.service"
+    "systemd-networkd.service"
+    "systemd-resolved.service"
+    "wpa_supplicant-${wan}.service"
+  ];
   dependencies = [
     "atomixos-apply-users.service"
     "atomixos-config-recover.service"
@@ -23,24 +28,21 @@ let
     "quadlet-sync.service"
     "rauc.service"
   ]
-  ++ (
-    if kiosk then
-      [
-        "kiosk.service"
-        "systemd-networkd.service"
-        "systemd-resolved.service"
-        "wpa_supplicant-${wan}.service"
-      ]
-    else
-      [
-        "lan-gateway-apply.service"
-      ]
-  );
+  ++ (if kiosk then kioskServices else [ "lan-gateway-apply.service" ]);
   verificationScript = pkgs.writeShellScript "os-verification" (
     builtins.readFile ../scripts/os-verification.sh
   );
 in
 {
+  systemd.services.first-boot = lib.mkIf (cfg.enable && kiosk) {
+    after = kioskServices;
+    wants = kioskServices;
+    environment = {
+      ATOMIXOS_KIOSK_HEALTH_CHECK = "${verificationScript}";
+      ATOMIXOS_WAN_INTERFACE = wan;
+    };
+  };
+
   # ── os-verification.service ─────────────────────────────────────────────────
 
   systemd.services.os-verification = lib.mkIf cfg.enable {

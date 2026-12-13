@@ -1,4 +1,4 @@
-"""Exercise the kiosk launcher and post-update checks with local doubles."""
+"""Exercise the kiosk launcher and slot confirmation with local doubles."""
 
 import json
 import os
@@ -106,6 +106,54 @@ def test_gateway_still_requires_lan_and_gateway_services():
     assert "kiosk.service" not in result.stdout
     assert "confirmed" not in verify(role="gateway").stdout
     assert "confirmed" not in verify(role="unknown", link="gateway").stdout
+
+
+def test_first_boot_retry_requires_stable_local_services(tmp_path):
+    """Leave the slot and sentinel uncommitted until the offline kiosk recovers."""
+    checker = tmp_path / "verify"
+    checker.write_text("#!/usr/bin/env bash\n" + STUBS + VERIFY)
+    checker.chmod(0o755)
+    sentinel = tmp_path / "sentinel"
+    (tmp_path / "config.toml").touch()
+    (tmp_path / "health-required.json").write_text('["demo.service"]')
+    first_boot = (ROOT / "scripts/first-boot.sh").read_text()
+    stubs = """
+        systemctl() { [[ $1 == start || $1 == restart ]]; }
+        first-boot-provision() { [[ $1 == validate || $1 == check-health ]]; }
+        fw_printenv() { return 0; }
+        rauc() { echo "$*"; }
+    """
+    env = {
+        "PATH": os.environ["PATH"],
+        "ATOMIXOS_CONFIG_ROOT": str(tmp_path),
+        "ATOMIXOS_FIRST_BOOT_SENTINEL": str(sentinel),
+        "ATOMIXOS_BOOT_SLOT": "boot.0",
+        "ATOMIXOS_BOOTSTRAP_TRANSPORT": "nixstasis",
+        "ATOMIXOS_RETRY_BOOT_SEED": "1",
+        "ATOMIXOS_KIOSK_HEALTH_CHECK": str(checker),
+        "ATOMIXOS_WAN_INTERFACE": "radio",
+        "ATOMIXOS_VERIFICATION_SUSTAIN_DURATION": "2",
+        "ATOMIXOS_VERIFICATION_CHECK_INTERVAL": "1",
+    }
+    for failed in ("kiosk", "wpa_supplicant-radio", "systemd-networkd", "systemd-resolved", ""):
+        result = subprocess.run(
+            [which("bash") or "/bin/bash", "-s"],
+            input=stubs + first_boot,
+            cwd=tmp_path,
+            env={**env, "FAILED": f"{failed}.service"},
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if failed:
+            assert result.returncode != 0
+            assert f"{failed}.service" in result.stderr
+            assert "mark-good" not in result.stdout
+            assert not sentinel.exists()
+        else:
+            assert result.returncode == 0, result.stderr
+            assert result.stdout.count("status mark-good boot.0") == 1
+            assert sentinel.exists()
 
 
 def kiosk_service(attribute):

@@ -76,6 +76,10 @@ assert
   dp105f.systemd.services.kiosk-seed.unitConfig.ConditionPathExists == "!/data/.completed_first_boot";
 assert builtins.elem "first-boot.service" dp105f.systemd.services.kiosk-seed.requiredBy;
 assert dp105f.systemd.services.first-boot.environment.ATOMIXOS_RETRY_BOOT_SEED == "1";
+assert dp105f.systemd.services.first-boot.environment.ATOMIXOS_WAN_INTERFACE == "wan";
+assert
+  dp105f.systemd.services.first-boot.environment.ATOMIXOS_KIOSK_HEALTH_CHECK
+  == toString dp105f.systemd.services.os-verification.serviceConfig.ExecStart;
 assert kiosk.User == "kiosk";
 assert dp105f.users.groups ? kiosk;
 assert dp105f.users.users.kiosk.group == "kiosk";

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# OS verification — post-update health-check service.
+# Slot health checks for first-boot kiosk provisioning and subsequent boots.
 # Validates device-local services before committing the RAUC slot as "good".
 set -euo pipefail
 
@@ -61,38 +61,6 @@ current_boot_slot() {
 	return 1
 }
 
-# ── Step 1: Check if slot is already committed ──
-RAUC_STATUS_JSON="$(rauc status --output-format=json 2>/dev/null || true)"
-SLOT_STATUS=$(printf '%s\n' "$RAUC_STATUS_JSON" | jq -r '.booted // empty' 2>/dev/null || true)
-if [ -z "$SLOT_STATUS" ]; then
-	log "Could not determine RAUC slot status"
-	log "Refusing to mark slot good without a parseable RAUC status"
-	exit 1
-fi
-
-BOOT_GOOD=$(printf '%s\n' "$RAUC_STATUS_JSON" | jq -r '
-	.booted as $booted
-	| .slots[]
-	| to_entries[]
-	| select(.key == $booted)
-	| .value.boot_status // "unknown"
-' 2>/dev/null || true)
-# RAUC reports a slot good while U-Boot still has boot tries left for it, and
-# U-Boot uses one try on every boot. Mark the slot good after every healthy
-# boot, not only the first, so the tries are restored.
-if [ "$BOOT_GOOD" = "good" ]; then
-	log "Slot is good, running health checks to restore its boot tries..."
-else
-	log "Slot is pending confirmation, running health checks..."
-fi
-
-BOOT_SLOT="$(current_boot_slot || true)"
-if [ -z "$BOOT_SLOT" ]; then
-	log "Could not determine boot slot from /proc/cmdline"
-	exit 1
-fi
-
-# ── Step 2: System health checks ──
 check_service() {
 	local svc="$1"
 	if systemctl is-active --quiet "$svc" 2>/dev/null; then
@@ -104,6 +72,48 @@ check_service() {
 	fi
 }
 
+check_kiosk_services() {
+	local system_ok=true
+	# Association, DHCP and dashboard availability depend on the site.
+	check_service "kiosk.service" || system_ok=false
+	check_service "wpa_supplicant-$WAN_INTERFACE.service" || system_ok=false
+	check_service "systemd-networkd.service" || system_ok=false
+	check_service "systemd-resolved.service" || system_ok=false
+	[ "$system_ok" = true ]
+}
+
+check_boot_slot() {
+	local RAUC_STATUS_JSON SLOT_STATUS BOOT_GOOD
+	RAUC_STATUS_JSON="$(rauc status --output-format=json 2>/dev/null || true)"
+	SLOT_STATUS=$(printf '%s\n' "$RAUC_STATUS_JSON" | jq -r '.booted // empty' 2>/dev/null || true)
+	if [ -z "$SLOT_STATUS" ]; then
+		log "Could not determine RAUC slot status"
+		log "Refusing to mark slot good without a parseable RAUC status"
+		exit 1
+	fi
+
+	BOOT_GOOD=$(printf '%s\n' "$RAUC_STATUS_JSON" | jq -r '
+		.booted as $booted
+		| .slots[]
+		| to_entries[]
+		| select(.key == $booted)
+		| .value.boot_status // "unknown"
+	' 2>/dev/null || true)
+	# Even a good slot spends a try on every boot. Restore it after verification.
+	if [ "$BOOT_GOOD" = "good" ]; then
+		log "Slot is good, running health checks to restore its boot tries..."
+	else
+		log "Slot is pending confirmation, running health checks..."
+	fi
+
+	BOOT_SLOT="$(current_boot_slot || true)"
+	if [ -z "$BOOT_SLOT" ]; then
+		log "Could not determine boot slot from /proc/cmdline"
+		exit 1
+	fi
+}
+
+# System health checks
 interface_ipv4() {
 	ip -4 addr show "$1" 2>/dev/null | grep -oE 'inet [0-9.]+' | cut -d ' ' -f 2 || true
 }
@@ -208,7 +218,7 @@ unit_mode() {
 	' "$RUNTIME_METADATA_FILE" 2>/dev/null || printf '%s\n' rootful
 }
 
-# On boards whose U-Boot starts the watchdog (CM3), the kernel stops feeding it at
+# On boards whose U-Boot starts the watchdog (CM3 and DP105F), the kernel stops feeding it at
 # watchdog.open_timeout. If systemd does not hold it, the board resets minutes after
 # this check passes, so confirming the slot would reset forever instead of falling back.
 check_watchdog_held() {
@@ -228,7 +238,10 @@ check_watchdog_held() {
 }
 
 run_health_checks() {
-	local required_units="$1"
+	if [[ $KIOSK_ONLY == true ]]; then
+		check_kiosk_services
+		return
+	fi
 	local system_ok=true
 
 	case "$ROLE" in
@@ -238,11 +251,7 @@ run_health_checks() {
 		check_lan_gateway_ip || system_ok=false
 		;;
 	kiosk)
-		# Association, DHCP and dashboard availability depend on the site.
-		check_service "kiosk.service" || system_ok=false
-		check_service "wpa_supplicant-$WAN_INTERFACE.service" || system_ok=false
-		check_service "systemd-networkd.service" || system_ok=false
-		check_service "systemd-resolved.service" || system_ok=false
+		check_kiosk_services || system_ok=false
 		;;
 	*)
 		log "FAIL unknown verification role: $ROLE"
@@ -252,43 +261,42 @@ run_health_checks() {
 	check_service "chronyd.service" || system_ok=false
 	check_apply_unit "provisioned-firewall-inbound.service" || system_ok=false
 	check_wan_interface || system_ok=false
-	check_required_units "$required_units" || system_ok=false
+	check_required_units "$REQUIRED_UNITS" || system_ok=false
 	check_watchdog_held || system_ok=false
 
 	[ "$system_ok" = "true" ]
 }
 
-log "Checking system services..."
-REQUIRED_UNITS="$(read_required_units)"
+# During provisioning, first-boot owns both the slot and the sentinel.
+KIOSK_ONLY=false
+if [[ ${1:-} == --check-kiosk-services ]]; then
+	KIOSK_ONLY=true
+else
+	check_boot_slot
+	REQUIRED_UNITS="$(read_required_units)"
+fi
 
-if ! run_health_checks "$REQUIRED_UNITS"; then
+log "Checking system services..."
+if ! run_health_checks; then
 	log "FAIL: System health checks failed"
 	exit 1
 fi
 
 log "System health checks passed"
-
-# ── Step 3: Sustained health check (60s) ──
 log "Starting sustained health check (${SUSTAIN_DURATION}s)..."
-
 ELAPSED=0
 while [ "$ELAPSED" -lt "$SUSTAIN_DURATION" ]; do
 	sleep "$CHECK_INTERVAL"
 	ELAPSED=$((ELAPSED + CHECK_INTERVAL))
-
-	if ! run_health_checks "$REQUIRED_UNITS"; then
+	if ! run_health_checks; then
 		log "FAIL: System health regressed during sustained check"
 		exit 1
 	fi
 done
-
 log "Sustained health check passed (${SUSTAIN_DURATION}s)"
 
-# ── Step 4: Commit the slot ──
-BOOT_SLOT="$(current_boot_slot || true)"
-if [ -z "$BOOT_SLOT" ]; then
-	log "Could not determine boot slot from /proc/cmdline"
-	exit 1
+if [[ $KIOSK_ONLY == true ]]; then
+	exit 0
 fi
 
 log "All checks passed, marking slot as good: $BOOT_SLOT"

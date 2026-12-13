@@ -1,13 +1,8 @@
 # First-boot initialization — runs once on initial device boot.
 #
-# Imports provisioning state and writes a sentinel file
-# (/data/.completed_first_boot) so it never runs again. When RAUC is enabled,
-# it also marks the current slot good because there is no health manifest or
-# container image state yet on first boot.
-#
-# os-verification.service has the inverse condition — it only runs after
-# the sentinel exists (i.e. on all boots AFTER the first) and only when RAUC
-# confirmation is enabled.
+# Import provisioning state and, when RAUC is enabled, confirm the initial
+# slot after the required checks. The sentinel hands later boots over to
+# os-verification.service.
 {
   config,
   lib,

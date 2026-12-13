@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # First-boot initialization — runs once on initial device boot.
 #
-# On first boot there is no health manifest and container images have not
-# been pulled yet, so the normal os-verification health check cannot pass.
-# This script confirms the current boot slot via RAUC so U-Boot's RAUC
-# bootmeth knows this slot is good and stops decrementing the try counter.
+# Confirm the initial slot after provisioning and any local kiosk checks.
+# Later boots use the full os-verification service.
 set -euo pipefail
 
 log() { echo "[first-boot] $*"; }
@@ -319,6 +317,9 @@ if [ "$RAUC_ENABLED" = "1" ]; then
 		exit 1
 	fi
 
+	if [[ -n ${ATOMIXOS_KIOSK_HEALTH_CHECK:-} ]]; then
+		"$ATOMIXOS_KIOSK_HEALTH_CHECK" --check-kiosk-services
+	fi
 	ensure_rauc_env
 
 	log "Marking current slot as good via RAUC: $BOOT_SLOT"
