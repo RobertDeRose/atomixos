@@ -163,7 +163,12 @@ mise run build:chainload -- --lima --vm my-builder
 ```
 
 The task starts the VM if needed. Lima mounts your macOS home directory at the same path, so the flake path works
-unchanged.
+unchanged. The `result-dp105f-chainload` link points into the VM's Nix store. To use the image with recovery tools
+on macOS, run this from the same project directory and wait for it to finish successfully.
+
+```sh
+limactl shell my-builder -- cat result-dp105f-chainload/frame156-chainload.img > ~/Downloads/frame156-chainload.img
+```
 
 ## Build with Nix directly
 
