@@ -157,6 +157,9 @@ mise run build -- --board rock64 --lima --vm my-builder
 
 # Build the CM3 inside the default Lima VM
 mise run build -- --board cm3 --lima
+
+# Build the DP105F chain-load image using the stock boot.img
+mise run build:chainload -- --lima --vm my-builder
 ```
 
 The task starts the VM if needed. Lima mounts your macOS home directory at the same path, so the flake path works

@@ -74,6 +74,7 @@ EOF
 printf '#!%s\n' "$BASH" >"$fake_bin/limactl"
 cat >>"$fake_bin/limactl" <<'EOF'
 set -euo pipefail
+printf 'lima=%s\n' "$*" >>"${NIX_LOG:?}"
 while (($#)) && [[ "$1" != -- ]]; do
   shift
 done
@@ -383,12 +384,14 @@ if grep -F '[tasks."nix:check"]' "$TEST_REPO/mise.toml"; then
 	echo "unexpected duplicate nix:check task in mise configuration" >&2
 	exit 1
 fi
-# shellcheck disable=SC2016 # mise.toml holds the literal task variable.
-grep -F './scripts/nix-with-build-config.sh build ".#$board.squashfs"' "$TEST_REPO/mise.toml"
-# shellcheck disable=SC2016 # mise.toml holds the literal task variable.
-grep -F './scripts/nix-with-build-config.sh build ".#$board.rauc-bundle"' "$TEST_REPO/mise.toml"
-# shellcheck disable=SC2016 # mise.toml holds the literal task variable.
-grep -F './scripts/nix-with-build-config.sh build ".#$board.boot-script"' "$TEST_REPO/mise.toml"
+# Execute the standalone task commands with local Nix and Lima doubles.
+: >"$log"
+(cd "$TEST_REPO" && "$BUILD_ARTIFACTS")
+for artifact in squashfs rauc-bundle boot-script; do
+	grep -Fx "dev=<unset> args=build .#rock64.$artifact -o result-rock64-$artifact" "$log"
+done
+grep -Fx 'lima=shell frame-builder -- ./scripts/nix-with-build-config.sh build .#dp105f.chainload -o result-dp105f-chainload' "$log"
+grep -Fx 'dev=<unset> args=build .#dp105f.chainload -o result-dp105f-chainload --impure' "$log"
 grep -F './scripts/nix-with-build-config.sh build .#nixosConfigurations.bundle-test-vm' \
 	"$TEST_REPO/mise.toml"
 grep -F 'run = "./scripts/build.sh"' "$TEST_REPO/mise.toml"

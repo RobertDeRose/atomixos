@@ -137,17 +137,7 @@ flag "--board <board>" help="Target board" required=#true {
 flag "--lima" help="Build inside a Lima VM"
 flag "--vm <name>" help="Lima VM instance name" default="default"
 """
-run = """
-#!/usr/bin/env bash
-set -euo pipefail
-board="$usage_board"
-cmd=()
-if [ "${usage_lima:-false}" = "true" ]; then
-  mise run _lima "${usage_vm}"
-  cmd+=(limactl shell "${usage_vm}" --)
-fi
-"${cmd[@]}" ./scripts/nix-with-build-config.sh build ".#$board.squashfs" -o "result-$board-squashfs"
-"""
+run = './scripts/build-artifact.sh "$usage_board" squashfs'
 
 [tasks."build:rauc-bundle"]
 description = "Build signed RAUC bundle"
@@ -158,17 +148,7 @@ flag "--board <board>" help="Target board" required=#true {
 flag "--lima" help="Build inside a Lima VM"
 flag "--vm <name>" help="Lima VM instance name" default="default"
 """
-run = """
-#!/usr/bin/env bash
-set -euo pipefail
-board="$usage_board"
-cmd=()
-if [ "${usage_lima:-false}" = "true" ]; then
-  mise run _lima "${usage_vm}"
-  cmd+=(limactl shell "${usage_vm}" --)
-fi
-"${cmd[@]}" ./scripts/nix-with-build-config.sh build ".#$board.rauc-bundle" -o "result-$board-rauc-bundle"
-"""
+run = './scripts/build-artifact.sh "$usage_board" rauc-bundle'
 
 [tasks."build:boot-script"]
 description = "Build U-Boot boot script"
@@ -179,17 +159,7 @@ flag "--board <board>" help="Target board" required=#true {
 flag "--lima" help="Build inside a Lima VM"
 flag "--vm <name>" help="Lima VM instance name" default="default"
 """
-run = """
-#!/usr/bin/env bash
-set -euo pipefail
-board="$usage_board"
-cmd=()
-if [ "${usage_lima:-false}" = "true" ]; then
-  mise run _lima "${usage_vm}"
-  cmd+=(limactl shell "${usage_vm}" --)
-fi
-"${cmd[@]}" ./scripts/nix-with-build-config.sh build ".#$board.boot-script" -o "result-$board-boot-script"
-"""
+run = './scripts/build-artifact.sh "$usage_board" boot-script'
 
 [tasks."vm:bundle-test"]
 description = "Run a QEMU VM for testing config.toml bundles"
@@ -277,7 +247,11 @@ exec "$host_runner"
 
 [tasks."build:chainload"]
 description = "Build the separate DP105F Android boot image from the owner's stock boot.img"
-run = "./scripts/nix-with-build-config.sh build .#dp105f.chainload -o result-dp105f-chainload"
+usage = """
+flag "--lima" help="Build inside a Lima VM"
+flag "--vm <name>" help="Lima VM instance name" default="default"
+"""
+run = "./scripts/build-artifact.sh dp105f chainload"
 
 [tasks.build]
 description = "Build the board package into .gcroots/<board>/current, keeping the previous build"

@@ -314,11 +314,12 @@ All tasks are run with `mise run <task>`. Run `mise tasks` to list them.
 | `check`                 | Evaluate Linux targets, then run host-compatible checks       |
 | **Build**               |                                                               |
 | `build`                 | Build and retain board-specific artifacts (`--board`)         |
+|                         | Optional `-o <path>` copies the latest `.img` to a path       |
 | `build:squashfs`        | Build squashfs rootfs → `result-<board>-squashfs/`            |
 | `build:rauc-bundle`     | Build signed RAUC bundle → `result-<board>-rauc-bundle/`      |
 | `build:boot-script`     | Build U-Boot boot script → `result-<board>-boot-script/`      |
-|                         | Optional `-o <path>` copies the latest `.img` to a path       |
-|                         | All `build:*` tasks accept `--board`, `--lima`, `--vm <name>` |
+| `build:chainload`       | Build the DP105F chain-load image (omit the `--board` option) |
+|                         | All build tasks accept `--lima` and `--vm <name>`             |
 | **E2E Tests**           |                                                               |
 | `e2e`                   | Run the core 9-task E2E suite sequentially                    |
 | `e2e:rauc-slots`        | RAUC slot detection after boot                                |

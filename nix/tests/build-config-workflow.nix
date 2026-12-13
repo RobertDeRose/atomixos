@@ -3,6 +3,7 @@
   ...
 }:
 let
+  inherit (builtins.fromTOML (builtins.readFile ../../mise.toml)) tasks;
   # Exercise the actual image builder with small slots and recognizable loaders.
   payload = pkgs.runCommand "image-fixtures" { } ''
     mkdir -p "$out"
@@ -37,6 +38,15 @@ let
 in
 pkgs.runCommand "build-config-workflow-check"
   {
+    BUILD_ARTIFACTS = pkgs.writeShellScript "build-artifacts" ''
+      set -euo pipefail
+      usage_board=rock64
+      ${tasks."build:squashfs".run}
+      ${tasks."build:rauc-bundle".run}
+      ${tasks."build:boot-script".run}
+      export usage_lima=true usage_vm=frame-builder
+      ${tasks."build:chainload".run}
+    '';
     nativeBuildInputs = [
       pkgs.bash
       pkgs.coreutils
@@ -50,6 +60,7 @@ pkgs.runCommand "build-config-workflow-check"
     cp -R ${../../.mise/tasks} "$TEST_REPO/.mise/tasks"
     cp ${../../scripts/nix-with-build-config.sh} "$TEST_REPO/scripts/nix-with-build-config.sh"
     cp ${../../scripts/build.sh} "$TEST_REPO/scripts/build.sh"
+    cp ${../../scripts/build-artifact.sh} "$TEST_REPO/scripts/build-artifact.sh"
     chmod +x "$TEST_REPO/scripts/"*.sh
     patchShebangs "$TEST_REPO/scripts"
 
