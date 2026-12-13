@@ -17,18 +17,34 @@ let
   ];
 
   # Keep the URL out of systemd's specifier and environment expansion.
-  browser = pkgs.writeShellScript "kiosk-chromium" ''
-    url=about:blank
-    if [[ -r ${dashboard} ]]; then
-      candidate=$(<${dashboard})
-      candidate=''${candidate%$'\r'}
-      if [[ $candidate =~ ^https?://[^/?#[:space:]][^[:space:]]*$ ]]; then
-        url=$candidate
-      fi
-    fi
-    exec ${lib.getExe pkgs.chromium} --ozone-platform=wayland --kiosk \
-      --no-first-run --noerrdialogs --disable-infobars \
-      --disable-session-crashed-bubble --start-fullscreen "$url"
+  browser = pkgs.writeScript "kiosk-chromium" ''
+    #!${pkgs.python3Minimal}/bin/python3
+    import os
+    from pathlib import Path
+    from urllib.parse import urlsplit
+
+    url = "about:blank"
+    try:
+        candidate = Path("${dashboard}").read_text(encoding="utf-8").removesuffix("\n")
+        parts = urlsplit(candidate)
+        if (
+            parts.scheme in ("http", "https")
+            and parts.hostname
+            and parts.port != 0
+            and candidate.isprintable()
+            and not any(char.isspace() for char in candidate)
+        ):
+            url = candidate
+    except (OSError, ValueError):
+        # A missing file, malformed address or invalid port leaves the kiosk blank.
+        pass
+
+    chromium = "${lib.getExe pkgs.chromium}"
+    os.execv(chromium, [
+        chromium, "--ozone-platform=wayland", "--kiosk", "--no-first-run",
+        "--noerrdialogs", "--disable-infobars", "--disable-session-crashed-bubble",
+        "--start-fullscreen", url,
+    ])
   '';
 in
 {

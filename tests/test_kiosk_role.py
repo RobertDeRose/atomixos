@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from shutil import which
@@ -232,8 +233,9 @@ def kiosk_service(attribute):
         lib.mkIf = enabled: settings: assert enabled; settings;
         lib.getExe = package: package;
         pkgs.cage = "cage";
-        pkgs.chromium = "printf '%s\\n'";
-        pkgs.writeShellScript = name: script: script;
+        pkgs.chromium = "./chromium";
+        pkgs.python3Minimal = "/usr";
+        pkgs.writeScript = name: script: script;
       }).config.systemd.services.
     """.strip()
         + attribute
@@ -291,14 +293,23 @@ def test_dashboard_is_one_literal_argument(tmp_path):
     start = kiosk_service("kiosk.serviceConfig.ExecStart")
     assert start.startswith("cage -s -- ")
     launcher = start.removeprefix("cage -s -- ").replace("/data/kiosk/dashboard.url", "dashboard.url")
+    recorder = tmp_path / "chromium"
+    recorder.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    recorder.chmod(0o755)
     url = "https://dashboard.invalid/a%20b%2F%25?name=$USER&other=1#tab"
     for value, expected in (
         (None, "about:blank"),
         (url + "\r\n", url),
         ("--flag", "about:blank"),
         ("file:///x", "about:blank"),
+        ("https://:", "about:blank"),
+        ("https://example.com:bad-port", "about:blank"),
+        ("https://example.com:65536", "about:blank"),
+        ("https://[::1", "about:blank"),
+        ("https://one.example\nhttps://two.example", "about:blank"),
+        ("http://[::1]:8080/", "http://[::1]:8080/"),
     ):
         if value is not None:
             (tmp_path / "dashboard.url").write_text(value)
-        args = subprocess.check_output([which("bash") or "/bin/bash", "-c", launcher], cwd=tmp_path, text=True)
+        args = subprocess.check_output([sys.executable, "-c", launcher], cwd=tmp_path, text=True)
         assert [arg for arg in args.splitlines() if not arg.startswith("--")] == [expected]
