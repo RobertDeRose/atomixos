@@ -204,6 +204,13 @@ sync_quadlet_units() {
 	fi
 }
 
+require_healthy_apps() {
+	if ! first-boot-provision check-health "$CONFIG_ROOT"; then
+		log "ERROR: required provisioned services are not healthy"
+		exit 1
+	fi
+}
+
 apply_managed_users() {
 	if command -v systemctl >/dev/null 2>&1; then
 		systemctl start atomixos-apply-users.service
@@ -282,10 +289,7 @@ if ! apply_managed_users; then
 	exit 1
 fi
 sync_quadlet_units
-if ! first-boot-provision check-health "$CONFIG_ROOT"; then
-	log "ERROR: required provisioned services are not healthy"
-	exit 1
-fi
+require_healthy_apps
 if [ -n "$SEED_PATH" ]; then
 	ATOMIXOS_PROVISION_WORKER_ACTIVE=1 first-boot-provision complete-initial "$CONFIG_ROOT"
 fi
@@ -303,6 +307,8 @@ if [ "$RAUC_ENABLED" = "1" ]; then
 
 	if [[ -n ${ATOMIXOS_KIOSK_HEALTH_CHECK:-} ]]; then
 		"$ATOMIXOS_KIOSK_HEALTH_CHECK" --check-kiosk-services
+		# Required apps can stop during the sustained kiosk check.
+		require_healthy_apps
 	fi
 	ensure_rauc_env
 

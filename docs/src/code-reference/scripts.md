@@ -96,8 +96,9 @@ First-boot provisioning and slot confirmation, run by `first-boot.service`.
 4. For every source, apply managed users, synchronize Quadlet units, apply LAN and firewall settings where present,
    and check required services. Clear the seed's pending marker only after these steps succeed. A failed required
    step stops first boot.
-5. When RAUC is enabled, check the local kiosk services on the DP105F, initialize missing boot environment
-   variables and mark the current slot good.
+5. With RAUC enabled, the DP105F checks local kiosk services for 60 seconds and then rechecks required
+   applications. On all RAUC boards, initialize missing boot environment variables and mark the current slot good
+   only after the checks pass.
 6. Write a timestamp to `/data/.completed_first_boot`.
 
 ### os-verification.sh

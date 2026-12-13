@@ -148,8 +148,9 @@ does this on every healthy boot, not only after an update, because U-Boot spends
 
 On first boot, `first-boot.service` imports and validates the configuration and checks required applications.
 With RAUC enabled, the DP105F also checks the kiosk, wireless supplicant, networkd and resolved every
-5 seconds for 60 seconds. A failed check leaves the slot unconfirmed and provisioning eligible for retry.
-The frame can pass without WiFi association, a DHCP lease or a reachable dashboard.
+5 seconds for 60 seconds, then rechecks required applications before confirming the slot. A failed check
+leaves the slot unconfirmed and provisioning eligible for retry. The frame can pass without WiFi association,
+a DHCP lease or a reachable dashboard.
 
 After these checks, `first-boot.service` marks the slot good if RAUC is enabled, then writes
 `/data/.completed_first_boot`. Every later boot uses the full health check.

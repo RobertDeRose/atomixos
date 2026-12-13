@@ -38,7 +38,9 @@ ip() {
         *) return 1 ;;
     esac
 }
-sleep() { :; }
+sleep() {
+    if [[ $FAILED == demo.service ]]; then touch app-down; fi
+}
 """
 
 
@@ -130,7 +132,7 @@ def run_first_boot(tmp_path, *, failed="", frame=True):
             case "$1" in
                 import) cp "$2" "$3/config.toml" && touch "$3.atomixos-promotion-pending" ;;
                 validate) test -s "$2" ;;
-                check-health) return 0 ;;
+                check-health) [[ ! -f app-down ]] ;;
                 complete-initial) rm "$2.atomixos-promotion-pending" ;;
                 *) return 1 ;;
             esac
@@ -183,22 +185,44 @@ def test_frame_retries_boot_config_without_fresh_marker(tmp_path):
     assert (tmp_path / "sentinel").exists()
 
 
-@pytest.mark.parametrize("source", ["existing", "seed"])
+@pytest.fixture(params=["existing", "seed"])
+def boot_source(tmp_path, request):
+    """Start with a saved configuration or an unconsumed boot seed."""
+    (tmp_path / "config").mkdir()
+    path = "config/config.toml" if request.param == "existing" else "seed.toml"
+    (tmp_path / path).write_text("version = 1\n")
+    return request.param
+
+
 @pytest.mark.parametrize(
     "failed", ["atomixos-apply-users.service", "quadlet-sync.service", "check-health"]
 )
-def test_first_boot_stops_on_activation_failure(tmp_path, source, failed):
+def test_first_boot_stops_on_activation_failure(tmp_path, boot_source, failed):
     """A healthy kiosk cannot compensate for a failed provisioning step."""
-    (tmp_path / "config").mkdir()
-    path = "config/config.toml" if source == "existing" else "seed.toml"
-    (tmp_path / path).write_text("version = 1\n")
     result = run_first_boot(tmp_path, failed=failed)
     assert result.returncode != 0
     assert "complete-initial" not in result.stdout
     assert "mark-good" not in result.stdout
     assert not (tmp_path / "sentinel").exists()
-    assert (tmp_path / "config.atomixos-promotion-pending").exists() == (source == "seed")
+    assert (tmp_path / "config.atomixos-promotion-pending").exists() == (boot_source == "seed")
 
+    retry = run_first_boot(tmp_path)
+    assert retry.returncode == 0, retry.stderr
+    assert retry.stdout.count("status mark-good boot.0") == 1
+    assert (tmp_path / "sentinel").exists()
+
+
+@pytest.mark.usefixtures("boot_source")
+def test_first_boot_rechecks_apps_after_kiosk_health(tmp_path):
+    """Keep the slot unconfirmed if a required app exits while the kiosk stays healthy."""
+    result = run_first_boot(tmp_path, failed="demo.service")
+    assert "Sustained health check passed" in result.stderr
+    assert "required provisioned services are not healthy" in result.stdout
+    assert result.returncode != 0
+    assert "mark-good" not in result.stdout
+    assert not (tmp_path / "sentinel").exists()
+
+    (tmp_path / "app-down").unlink()
     retry = run_first_boot(tmp_path)
     assert retry.returncode == 0, retry.stderr
     assert retry.stdout.count("status mark-good boot.0") == 1
