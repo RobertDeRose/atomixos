@@ -15,7 +15,8 @@ Fleet images take their first configuration from Nixstasis instead; see [Fleet B
 
 ## Provision a new device
 
-On first boot, `first-boot.service` looks for configuration in this order and uses the first one it finds:
+When first boot resumes after an interruption, `first-boot.service` reuses a valid configuration already on
+`/data`. Otherwise it looks for configuration in this order and uses the first one it finds:
 
 1. **`/boot/config.toml`.** After flashing, copy `config.toml` onto the `boot-a` FAT partition. Gateways read it only on
    the first boot after a fresh flash. The DP105F retries incomplete provisioning until first boot succeeds.
@@ -32,10 +33,11 @@ deliberately mount them writable. Use Podman's own spelling for mount options (`
 misspelled option such as `RO` is rejected. [Runtime Boundaries](runtime-boundaries.md#managed-file-access) has the full
 rules.
 
-The device then validates the configuration, saves it under `/data/config/`, creates the declared users, renders the
-Quadlet containers, and applies the LAN and firewall settings. It marks the new A/B slot as good only if every step
-succeeds. Once provisioned, the bootstrap console and API stop listening on the WAN side and move to the LAN gateway
-address, port `8080`.
+The device validates the configuration, saves it under `/data/config/`, creates the declared users, synchronizes
+the Quadlet containers and applies the board's network settings. If activation or a required service check fails,
+first boot leaves the slot unconfirmed. Inspect `journalctl -b -u first-boot`, correct the failure and reboot to
+retry. Once a gateway is provisioned, the bootstrap console and API stop listening on the WAN side and move to
+the LAN gateway address, port `8080`.
 
 To confirm the result, sign in as an admin user you declared, with its SSH key:
 

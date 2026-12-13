@@ -14,6 +14,9 @@
 Provide a bounded local provisioning contract that discovers, validates, persists, and activates one `config.toml`
 artifact before confirming a freshly installed slot.
 
+The source order and LAN console requirements below describe gateways. The [DP105F frame](../../dp105f.md)
+retries the boot seed while first boot is incomplete and checks its local kiosk services before slot confirmation.
+
 ## User Intent
 
 An operator must be able to flash or reset an appliance, supply desired state locally without baked-in credentials, and
@@ -35,7 +38,7 @@ ready.
 
 ## User-Facing Behavior
 
-Fresh images search `/boot/config.toml`, USB media, and then the local console. Reprovisioning after `/data` is wiped
+Fresh images search `/boot/config.toml`, USB media, and then the local console. Resetting a gateway by wiping `/data`
 skips the boot-partition seed. Operators can upload or paste config, inspect and download the accepted artifact, and
 receive a failed provisioning result without the slot being confirmed.
 
@@ -206,11 +209,11 @@ optional archive wrapper gives the importer a safe way to carry auxiliary files.
 - **Compose file as the primary artifact**: rejected because it does not cover credentials or health expectations and is
   not the preferred runtime primitive
 
-### 2. Treat /boot as a day-0 seed source only
+### 2. Use /boot only on a fresh gateway image
 
 **Decision:** Fresh-flash detection happens in initrd before `systemd-repart` creates slot B. Initrd persists a marker
 that the switched-root provisioning path consumes later. First boot searches provisioning sources in this order on a
-fresh flash: `/boot/config.toml`, then USB, then bootstrap web console. Reprovisioning skips `/boot` entirely.
+fresh flash: `/boot/config.toml`, then USB, then bootstrap web console. Gateway reprovisioning skips `/boot`.
 
 **Rationale:** `/boot` is convenient on a freshly flashed device because only slot A exists and the operator can place a
 seed file alongside the flashed image. But replaying `/boot/config.toml` on every later reprovision would make stale

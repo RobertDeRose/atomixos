@@ -92,11 +92,12 @@ First-boot provisioning and slot confirmation, run by `first-boot.service`.
    console. The DP105F also checks boot A on retries (`ATOMIXOS_RETRY_BOOT_SEED=1`). Its kiosk service
    requires a nonempty WiFi file before confirmation. The script mounts `/boot` read-only while reading the
    seed and fails after three unsuccessful mount attempts.
-3. Validate the config and import it into `/data/config/`.
-4. Apply managed users, then render and sync rootful and rootless Quadlet units and restart LAN apply and provisioned
-   firewall apply. A failed LAN or firewall apply, or a failed sync with required units, stops before slot
-   confirmation.
-5. When RAUC is enabled, initialize missing boot environment variables and mark the current slot good.
+3. Import a selected seed into `/data/config/` and leave its promotion pending.
+4. For every source, apply managed users, synchronize Quadlet units, apply LAN and firewall settings where present,
+   and check required services. Clear the seed's pending marker only after these steps succeed. A failed required
+   step stops first boot.
+5. When RAUC is enabled, check the local kiosk services on the DP105F, initialize missing boot environment
+   variables and mark the current slot good.
 6. Write a timestamp to `/data/.completed_first_boot`.
 
 ### os-verification.sh

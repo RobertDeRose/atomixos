@@ -204,66 +204,43 @@ sync_quadlet_units() {
 	fi
 }
 
-check_required_health() {
-	if ! has_required_units; then
-		return 0
-	fi
-	if ! first-boot-provision check-health "$CONFIG_ROOT"; then
-		log "ERROR: required provisioned services are not healthy"
-		return 1
-	fi
-}
-
 apply_managed_users() {
 	if command -v systemctl >/dev/null 2>&1; then
 		systemctl start atomixos-apply-users.service
-		return 0
+	else
+		log "WARNING: systemctl unavailable; applying managed users directly"
+		ATOMIXOS_PROVISION_WORKER_ACTIVE=1 \
+			ATOMIXOS_USERS_JSON="$CONFIG_ROOT/users.json" \
+			ATOMIXOS_MANAGED_STATE="$CONFIG_ROOT/managed-users.json" \
+			ATOMIXOS_SSH_KEYS_DIR="$CONFIG_ROOT/ssh-authorized-keys" \
+			"$APPLY_USERS_SCRIPT"
 	fi
-
-	log "WARNING: systemctl unavailable; applying managed users directly"
-	ATOMIXOS_PROVISION_WORKER_ACTIVE=1 \
-		ATOMIXOS_USERS_JSON="$CONFIG_ROOT/users.json" \
-		ATOMIXOS_MANAGED_STATE="$CONFIG_ROOT/managed-users.json" \
-		ATOMIXOS_SSH_KEYS_DIR="$CONFIG_ROOT/ssh-authorized-keys" \
-		"$APPLY_USERS_SCRIPT"
 }
 
 import_seed_config() {
 	local source_path="$1"
 	local status=0
 	log "Importing provisioning config from $source_path"
-	if ATOMIXOS_PROVISION_WORKER_ACTIVE=1 ATOMIXOS_KEEP_INITIAL_PROMOTION_PENDING=1 first-boot-provision import "$source_path" "$CONFIG_ROOT"; then
-		status=0
-	else
-		status=$?
-	fi
+	ATOMIXOS_PROVISION_WORKER_ACTIVE=1 ATOMIXOS_KEEP_INITIAL_PROMOTION_PENDING=1 \
+		first-boot-provision import "$source_path" "$CONFIG_ROOT" || status=$?
 	cleanup_seed_source "$source_path"
 	if [ "$status" -ne 0 ]; then
+		log "ERROR: failed to import provisioning config from $source_path"
 		return "$status"
 	fi
-	apply_managed_users
-	sync_quadlet_units
-	check_required_health
-	ATOMIXOS_PROVISION_WORKER_ACTIVE=1 first-boot-provision complete-initial "$CONFIG_ROOT"
 }
 
 has_valid_provisioning() {
 	[ ! -f "$PROMOTION_MARKER" ] && [ -f "$CONFIG_TOML" ] && first-boot-provision validate "$CONFIG_TOML" >/dev/null 2>&1
 }
 
-discover_and_import_provisioning() {
-	local seed_path="" usb_path boot_status
-	if has_valid_provisioning; then
-		log "Using existing provisioned config from $CONFIG_TOML"
-		apply_managed_users
-		sync_quadlet_units
-		check_required_health
-		return 0
-	fi
-
+# Keep the boot mount in this shell so the exit trap can always release it.
+find_seed() {
+	local boot_status
 	if can_read_boot_seed; then
 		if open_boot_seed; then
-			seed_path="$BOOT_CONFIG_PATH"
+			SEED_PATH="$BOOT_CONFIG_PATH"
+			return 0
 		else
 			boot_status=$?
 			close_boot_seed
@@ -272,21 +249,7 @@ discover_and_import_provisioning() {
 			fi
 		fi
 	fi
-	if [ -z "$seed_path" ] && usb_path="$(find_usb_config)"; then
-		seed_path="$usb_path"
-	fi
-
-	if [ -n "$seed_path" ]; then
-		import_seed_config "$seed_path"
-		return $?
-	fi
-
-	if ! bootstrap_web_console; then
-		return 1
-	fi
-	apply_managed_users
-	sync_quadlet_units
-	check_required_health
+	SEED_PATH="$(find_usb_config)" || SEED_PATH=""
 }
 
 SENTINEL="${ATOMIXOS_FIRST_BOOT_SENTINEL:-/data/.completed_first_boot}"
@@ -301,9 +264,30 @@ trap close_boot_seed EXIT
 
 BOOT_SLOT="$(current_boot_slot || true)"
 
-if ! discover_and_import_provisioning; then
-	log "ERROR: provisioning seed not found"
+SEED_PATH=""
+if has_valid_provisioning; then
+	log "Using existing provisioned config from $CONFIG_TOML"
+else
+	find_seed
+	if [ -n "$SEED_PATH" ]; then
+		import_seed_config "$SEED_PATH"
+	else
+		bootstrap_web_console
+	fi
+fi
+
+# All sources must activate successfully before a seed promotion can be committed.
+if ! apply_managed_users; then
+	log "ERROR: failed to apply managed users"
 	exit 1
+fi
+sync_quadlet_units
+if ! first-boot-provision check-health "$CONFIG_ROOT"; then
+	log "ERROR: required provisioned services are not healthy"
+	exit 1
+fi
+if [ -n "$SEED_PATH" ]; then
+	ATOMIXOS_PROVISION_WORKER_ACTIVE=1 first-boot-provision complete-initial "$CONFIG_ROOT"
 fi
 
 if ! has_valid_provisioning; then

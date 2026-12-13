@@ -8,6 +8,8 @@ from pathlib import Path
 from shutil import which
 from unittest import skipUnless
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 VERIFY = (ROOT / "scripts/os-verification.sh").read_text()
@@ -108,43 +110,107 @@ def test_gateway_still_requires_lan_and_gateway_services():
     assert "confirmed" not in verify(role="unknown", link="gateway").stdout
 
 
-def test_first_boot_retry_requires_stable_local_services(tmp_path):
-    """Leave the slot and sentinel uncommitted until the offline kiosk recovers."""
+def run_first_boot(tmp_path, *, failed="", frame=True):
+    """Run first boot against a temporary seed, config and simulated system services."""
     checker = tmp_path / "verify"
     checker.write_text("#!/usr/bin/env bash\n" + STUBS + VERIFY)
     checker.chmod(0o755)
-    sentinel = tmp_path / "sentinel"
-    (tmp_path / "config.toml").touch()
-    (tmp_path / "health-required.json").write_text('["demo.service"]')
+    config = tmp_path / "config"
+    config.mkdir(exist_ok=True)
+    (config / "health-required.json").write_text('["demo.service"]')
     first_boot = (ROOT / "scripts/first-boot.sh").read_text()
-    stubs = """
-        systemctl() { [[ $1 == start || $1 == restart ]]; }
-        first-boot-provision() { [[ $1 == validate || $1 == check-health ]]; }
+    stubs = r"""
+        systemctl() { [[ $1 != cat && $2 != "$FAILED" ]]; }
+        mountpoint() { return 0; }
+        sleep() { exit 77; }  # Reached the console wait loop.
+        first-boot-provision() {
+            echo "$1"
+            [[ $1 != "$FAILED" ]] || return 1
+            case "$1" in
+                import) cp "$2" "$3/config.toml" && touch "$3.atomixos-promotion-pending" ;;
+                validate) test -s "$2" ;;
+                check-health) return 0 ;;
+                complete-initial) rm "$2.atomixos-promotion-pending" ;;
+                *) return 1 ;;
+            esac
+        }
         fw_printenv() { return 0; }
         rauc() { echo "$*"; }
     """
     env = {
         "PATH": os.environ["PATH"],
-        "ATOMIXOS_CONFIG_ROOT": str(tmp_path),
-        "ATOMIXOS_FIRST_BOOT_SENTINEL": str(sentinel),
+        "FAILED": failed,
+        "ATOMIXOS_CONFIG_ROOT": str(config),
+        "ATOMIXOS_FIRST_BOOT_SENTINEL": str(tmp_path / "sentinel"),
+        "ATOMIXOS_INITRD_MARKER": str(tmp_path / "fresh-flash"),
+        "ATOMIXOS_BOOT_CONFIG_PATH": str(tmp_path / "seed.toml"),
+        "ATOMIXOS_USB_SEARCH_DIRS": str(tmp_path / "no-usb"),
         "ATOMIXOS_BOOT_SLOT": "boot.0",
         "ATOMIXOS_BOOTSTRAP_TRANSPORT": "nixstasis",
-        "ATOMIXOS_RETRY_BOOT_SEED": "1",
-        "ATOMIXOS_KIOSK_HEALTH_CHECK": str(checker),
         "ATOMIXOS_WAN_INTERFACE": "radio",
         "ATOMIXOS_VERIFICATION_SUSTAIN_DURATION": "2",
         "ATOMIXOS_VERIFICATION_CHECK_INTERVAL": "1",
     }
+    if frame:
+        env["ATOMIXOS_RETRY_BOOT_SEED"] = "1"
+        env["ATOMIXOS_KIOSK_HEALTH_CHECK"] = str(checker)
+    return subprocess.run(
+        [which("bash") or "/bin/bash", "-s"],
+        input=stubs + first_boot,
+        cwd=tmp_path,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+
+
+def test_frame_retries_boot_config_without_fresh_marker(tmp_path):
+    """Only the frame may use an unconsumed boot seed after the first attempt."""
+    (tmp_path / "seed.toml").write_text("version = 1\n")
+    gateway = run_first_boot(tmp_path, frame=False)
+    assert gateway.returncode == 77
+    assert "import" not in gateway.stdout
+    assert not (tmp_path / "sentinel").exists()
+
+    frame = run_first_boot(tmp_path)
+    assert frame.returncode == 0, frame.stderr
+    assert (tmp_path / "config/config.toml").read_text() == "version = 1\n"
+    assert frame.stdout.index("check-health") < frame.stdout.index("complete-initial")
+    assert frame.stdout.index("complete-initial") < frame.stdout.index("status mark-good")
+    assert (tmp_path / "sentinel").exists()
+
+
+@pytest.mark.parametrize("source", ["existing", "seed"])
+@pytest.mark.parametrize(
+    "failed", ["atomixos-apply-users.service", "quadlet-sync.service", "check-health"]
+)
+def test_first_boot_stops_on_activation_failure(tmp_path, source, failed):
+    """A healthy kiosk cannot compensate for a failed provisioning step."""
+    (tmp_path / "config").mkdir()
+    path = "config/config.toml" if source == "existing" else "seed.toml"
+    (tmp_path / path).write_text("version = 1\n")
+    result = run_first_boot(tmp_path, failed=failed)
+    assert result.returncode != 0
+    assert "complete-initial" not in result.stdout
+    assert "mark-good" not in result.stdout
+    assert not (tmp_path / "sentinel").exists()
+    assert (tmp_path / "config.atomixos-promotion-pending").exists() == (source == "seed")
+
+    retry = run_first_boot(tmp_path)
+    assert retry.returncode == 0, retry.stderr
+    assert retry.stdout.count("status mark-good boot.0") == 1
+    assert (tmp_path / "sentinel").exists()
+
+
+def test_first_boot_retry_requires_stable_local_services(tmp_path):
+    """Leave the slot and sentinel uncommitted until the offline kiosk recovers."""
+    sentinel = tmp_path / "sentinel"
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/config.toml").write_text("version = 1\n")
     for failed in ("kiosk", "wpa_supplicant-radio", "systemd-networkd", "systemd-resolved", ""):
-        result = subprocess.run(
-            [which("bash") or "/bin/bash", "-s"],
-            input=stubs + first_boot,
-            cwd=tmp_path,
-            env={**env, "FAILED": f"{failed}.service"},
-            text=True,
-            capture_output=True,
-            check=False,
-        )
+        result = run_first_boot(tmp_path, failed=f"{failed}.service")
         if failed:
             assert result.returncode != 0
             assert f"{failed}.service" in result.stderr
