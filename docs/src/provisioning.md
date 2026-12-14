@@ -153,7 +153,8 @@ systemctl status atomixos-provision-export.path atomixos-provision-export.timer
 
 ## Reprovision a device
 
-For a DP105F, prepare new [frame seeds](dp105f.md#configure-wifi-and-the-dashboard) before wiping `/data`.
+For a DP105F without LAN access, [reprovision the frame offline](dp105f.md#reprovision-the-frame-offline).
+If you wipe `/data` instead, prepare new [frame seeds](dp105f.md#configure-wifi-and-the-dashboard) first.
 The frame requires its WiFi configuration again and can read a remaining `config.toml` from boot A.
 
 To return a gateway to the unprovisioned state, wipe `/data` and reboot. The A/B slots are untouched. On the next boot
