@@ -247,20 +247,23 @@ def test_first_boot_retry_requires_stable_local_services(tmp_path):
             assert sentinel.exists()
 
 
-def kiosk_service(attribute):
-    """Evaluate one kiosk service attribute with an argument recorder for Chromium."""
+def kiosk_config(attribute):
+    """Evaluate one kiosk config attribute with argument recorders."""
     expression = (
         r"""
       (import ./modules/kiosk-dp105f.nix {
         config.atomixos.kiosk.enable = true;
+        config.atomixos.kiosk.display.rotation = "90";
+        config.atomixos.kiosk.display.output = "DSI-1";
         config.atomixos.network.wanInterface = "wan";
         lib.mkIf = enabled: settings: assert enabled; settings;
         lib.getExe = package: package;
         pkgs.cage = "cage";
         pkgs.chromium = "./chromium";
+        pkgs.wlr-randr = "./wlr-randr";
         pkgs.python3Minimal = "/usr";
         pkgs.writeScript = name: script: script;
-      }).config.systemd.services.
+      }).config.
     """.strip()
         + attribute
     )
@@ -270,6 +273,11 @@ def kiosk_service(attribute):
         text=True,
     )
     return json.loads(command)
+
+
+def kiosk_service(attribute):
+    """Evaluate one kiosk systemd service attribute."""
+    return kiosk_config("systemd.services." + attribute)
 
 
 @skipUnless(which("nix-instantiate"), "Seed test needs the Nix evaluator")
@@ -320,6 +328,13 @@ def test_dashboard_is_one_literal_argument(tmp_path):
     recorder = tmp_path / "chromium"
     recorder.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
     recorder.chmod(0o755)
+    randr = tmp_path / "wlr-randr"
+    randr.write_text(
+        "#!/bin/sh\n"
+        'if [ "$#" -eq 0 ]; then echo \'DSI-1 "Unknown (DSI-1)"\'; '
+        'else echo "$@" >> wlr-randr.args; fi\n'
+    )
+    randr.chmod(0o755)
     url = "https://dashboard.invalid/a%20b%2F%25?name=$USER&other=1#tab"
     for value, expected in (
         (None, "about:blank"),
@@ -337,3 +352,36 @@ def test_dashboard_is_one_literal_argument(tmp_path):
             (tmp_path / "dashboard.url").write_text(value)
         args = subprocess.check_output([sys.executable, "-c", launcher], cwd=tmp_path, text=True)
         assert [arg for arg in args.splitlines() if not arg.startswith("--")] == [expected]
+    # Every launch applies the portrait transform to the preferred output.
+    applied = (tmp_path / "wlr-randr.args").read_text().splitlines()
+    assert applied
+    assert set(applied) == {"--output DSI-1 --transform 90"}
+
+
+@skipUnless(which("nix-instantiate"), "Launcher test needs the Nix evaluator")
+def test_rotation_discovers_output_when_preferred_is_absent(tmp_path):
+    """Fall back to the sole reported output instead of assuming its name."""
+    start = kiosk_service("kiosk.serviceConfig.ExecStart")
+    launcher = start.removeprefix("cage -s -- ").replace("/data/kiosk/dashboard.url", "dashboard.url")
+    recorder = tmp_path / "chromium"
+    recorder.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    recorder.chmod(0o755)
+    randr = tmp_path / "wlr-randr"
+    randr.write_text(
+        "#!/bin/sh\n"
+        'if [ "$#" -eq 0 ]; then echo \'DP-1 "Unknown (DP-1)"\'; '
+        'else echo "$@" >> wlr-randr.args; fi\n'
+    )
+    randr.chmod(0o755)
+    subprocess.check_output([sys.executable, "-c", launcher], cwd=tmp_path, text=True)
+    assert (tmp_path / "wlr-randr.args").read_text().splitlines() == [
+        "--output DP-1 --transform 90"
+    ]
+
+
+@skipUnless(which("nix-instantiate"), "Touch mapping test needs the Nix evaluator")
+def test_touch_is_mapped_to_panel_output():
+    """Map the Silead touch device to the panel so Cage rotates its taps."""
+    rules = kiosk_config("services.udev.extraRules")
+    assert 'ATTRS{name}=="silead_ts"' in rules
+    assert 'ENV{WL_OUTPUT}="DSI-1"' in rules

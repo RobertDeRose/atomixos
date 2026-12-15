@@ -17,11 +17,69 @@ let
   ];
 
   # Keep the URL out of systemd's specifier and environment expansion.
+  # Cage launches this script as its only client, so the Wayland display is
+  # already available: apply the compositor transform here, before Chromium
+  # starts, and Chromium comes up at the rotated size. The panel itself stays
+  # at its native 1920x1080 landscape timings.
   browser = pkgs.writeScript "kiosk-chromium" ''
     #!${pkgs.python3Minimal}/bin/python3
     import os
+    import re
+    import subprocess
+    import sys
+    import time
     from pathlib import Path
     from urllib.parse import urlsplit
+
+    rotation = "${cfg.display.rotation}"
+    preferred_output = "${cfg.display.output}"
+    wlr_randr = "${lib.getExe pkgs.wlr-randr}"
+
+
+    def apply_rotation():
+        """Rotate the panel output through wlr-output-management.
+
+        The output name is discovered from wlr-randr rather than assumed:
+        the configured name wins when present, otherwise the sole/first
+        output is used (the frame has one panel). Failure never blocks the
+        dashboard; it launches unrotated and the journal says why.
+        """
+        last_error = "no outputs reported"
+        for _ in range(20):
+            try:
+                listing = subprocess.run(
+                    [wlr_randr], capture_output=True, text=True, timeout=5
+                )
+                outputs = re.findall(r'^(\S+)\s+"', listing.stdout, re.M)
+                if outputs:
+                    output = (
+                        preferred_output if preferred_output in outputs else outputs[0]
+                    )
+                    result = subprocess.run(
+                        [wlr_randr, "--output", output, "--transform", rotation],
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+                    if result.returncode == 0:
+                        print(
+                            "kiosk: output " + output + " transform " + rotation,
+                            file=sys.stderr,
+                        )
+                        return
+                    last_error = result.stderr.strip() or "wlr-randr failed"
+                elif listing.stderr.strip():
+                    last_error = listing.stderr.strip()
+            except (OSError, subprocess.TimeoutExpired) as error:
+                last_error = str(error)
+            time.sleep(0.25)
+        print(
+            "kiosk: could not apply transform " + rotation + ": " + last_error,
+            file=sys.stderr,
+        )
+
+
+    apply_rotation()
 
     url = "about:blank"
     try:
@@ -48,16 +106,64 @@ let
   '';
 in
 {
-  options.atomixos.kiosk.enable = lib.mkOption {
-    type = lib.types.bool;
-    default = true;
-    description = "Run WiFi association and the dashboard kiosk session on the frame.";
+  options.atomixos.kiosk = {
+    enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Run WiFi association and the dashboard kiosk session on the frame.";
+    };
+
+    display.rotation = lib.mkOption {
+      type = lib.types.enum [
+        "normal"
+        "90"
+        "180"
+        "270"
+      ];
+      # The frame mounts on its portrait hook; 90 and 270 are the two
+      # portrait directions. Which one is upright depends on which way the
+      # hook turns the panel, so flipping is this one option.
+      default = "90";
+      description = ''
+        Compositor transform applied to the panel output before Chromium
+        starts. The panel keeps its native 1920x1080 landscape timings;
+        "90" and "270" present a 1080x1920 portrait dashboard. Set to
+        "normal" for a landscape mount.
+      '';
+    };
+
+    display.output = lib.mkOption {
+      type = lib.types.str;
+      # The LT8911EXB bridge sits behind the DSI host, so the connector is
+      # expected to enumerate as DSI-1. The launcher discovers the actual
+      # output at runtime and only prefers this name; the touch mapping
+      # below needs it exactly, so correct it if the journal shows another
+      # output name.
+      default = "DSI-1";
+      description = ''
+        Wayland output name of the frame panel. Used to prefer an output
+        when applying the rotation and to map the touch device to the
+        panel so Cage transforms touch coordinates with the display.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
     hardware.graphics.enable = true;
     fonts.fontconfig.enable = lib.mkForce true;
     fonts.packages = [ pkgs.dejavu_fonts ];
+
+    # The launcher applies the display transform with wlr-randr; keep it in
+    # the closure and available for inspecting outputs on the frame.
+    environment.systemPackages = [ pkgs.wlr-randr ];
+
+    # Cage only applies the output transform to touch coordinates when the
+    # input device is mapped to that output. The Silead GSL3676 reports as
+    # "silead_ts"; the device tree already swaps/inverts its axes for the
+    # panel mount, and this mapping adds the compositor rotation on top.
+    services.udev.extraRules = ''
+      SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="silead_ts", ENV{WL_OUTPUT}="${cfg.display.output}"
+    '';
 
     users.groups.kiosk = { };
     users.users.kiosk = {
