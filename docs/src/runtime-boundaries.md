@@ -283,7 +283,8 @@ files never add firewall rules, NAT, IP forwarding, or forward-chain exceptions.
 
 Activation runs the standard activation hook, restarts the listed services, waits `settle_seconds`, and then checks the
 required services within `timeout_seconds`. An invalid policy fails closed and rolls back. When no policy file exists,
-the older `health-required.json` is used instead.
+activation falls back to `health-required.json`. If that file exists but is unreadable or invalid,
+activation and slot verification both fail.
 
 `allow_degraded_configured` records whether `allow_degraded` was set. If it was left out, failed services that are not
 required are reported but tolerated. If it was set, any failed service that is neither required nor listed fails the

@@ -45,6 +45,7 @@ let
   verificationScript = pkgs.writeShellScript "os-verification" ''
     export PATH=${provision}/bin:$PATH
     export ATOMIXOS_VERIFY_SERVICES=dnsmasq.service
+    export ATOMIXOS_LAN_APPLY_UNIT=lan-gateway-apply.service
     ${builtins.readFile ../../scripts/os-verification.sh}
   '';
 in

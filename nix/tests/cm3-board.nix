@@ -121,6 +121,15 @@ assert builtins.any (lib.hasInfix "serial root shells are disabled") cm3Locked.w
 assert cm3.fileSystems."/boot".options == [ "noauto" ];
 assert cm3.atomixos.role == "gateway";
 assert cm3.services.dnsmasq.enable;
+assert !cm3.atomixos.verification.onFirstBoot;
+assert cm3.systemd.services.lan-gateway-apply.environment.ATOMIXOS_LAN_SERVE_CLIENTS == "1";
+assert
+  cm3.systemd.services.os-verification.environment.ATOMIXOS_VERIFY_SERVICES == "dnsmasq.service";
+assert
+  cm3.systemd.services.os-verification.environment.ATOMIXOS_LAN_APPLY_UNIT
+  == "lan-gateway-apply.service";
+assert builtins.elem "lan-gateway-apply.service" cm3.systemd.services.os-verification.after;
+assert lib.hasInfix "allow " cm3.environment.etc."atomixos/chrony-lan.conf".text;
 assert uboot.defconfig == "radxa-cm3-io-rk3566_defconfig";
 pkgs.runCommand "test-cm3-board"
   {

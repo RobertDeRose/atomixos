@@ -1,23 +1,23 @@
-# Both boot paths run the same checks. The caller owns slot confirmation.
+# Slot verification also runs before initial confirmation when onFirstBoot is enabled.
 {
   config,
   lib,
   pkgs,
 }:
 let
-  role = config.atomixos.role;
-  services = config.atomixos.verification.services;
+  cfg = config.atomixos.verification;
 in
 {
   dependencies = [
     "chronyd.service"
   ]
-  ++ services
-  ++ lib.optional (role == "gateway") "lan-gateway-apply.service";
+  ++ cfg.services
+  ++ lib.optional (cfg.lanApplyUnit != null) cfg.lanApplyUnit;
   script = pkgs.writeShellScript "os-verification" (builtins.readFile ../scripts/os-verification.sh);
   environment = {
-    ATOMIXOS_VERIFICATION_ROLE = role;
-    ATOMIXOS_VERIFY_SERVICES = lib.concatStringsSep " " services;
+    ATOMIXOS_VERIFY_SERVICES = lib.concatStringsSep " " cfg.services;
+    ATOMIXOS_REQUIRE_MANAGED_WAN = if cfg.requireManagedWan then "1" else "0";
+    ATOMIXOS_LAN_APPLY_UNIT = if cfg.lanApplyUnit == null then "" else cfg.lanApplyUnit;
     ATOMIXOS_WAN_INTERFACE = config.atomixos.network.wanInterface;
     ATOMIXOS_LAN_INTERFACE = config.atomixos.network.lanInterface;
     ATOMIXOS_REQUIRE_WATCHDOG = if config.atomixos.watchdog.bootloaderStarted then "1" else "0";

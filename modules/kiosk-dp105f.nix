@@ -1,4 +1,4 @@
-# Local dashboard session and WiFi seed import for the DP105F frame.
+# Local dashboard session and initial seed import for the DP105F frame.
 {
   config,
   lib,
@@ -7,14 +7,10 @@
 }:
 let
   cfg = config.atomixos.kiosk;
-  wan = config.atomixos.network.wanInterface;
-  # Keep both seeds outside the atomically replaced /data/config tree.
-  inherit (cfg) wifiConfig;
   dashboard = "/data/kiosk/dashboard.url";
   seedConsumers = [
     "first-boot.service"
     "kiosk.service"
-    "wpa_supplicant-${wan}.service"
   ];
 
   browser = pkgs.writeShellScript "kiosk-chromium" ''
@@ -25,13 +21,6 @@ let
 in
 {
   options.atomixos.kiosk = {
-    wifiConfig = lib.mkOption {
-      type = lib.types.str;
-      readOnly = true;
-      default = "/data/kiosk/wpa_supplicant.conf";
-      description = "Persistent WiFi seed used by the frame uplink.";
-    };
-
     display.rotation = lib.mkOption {
       type = lib.types.enum [
         "normal"
@@ -64,12 +53,10 @@ in
   };
 
   config = lib.mkIf (config.atomixos.role == "kiosk") {
-    atomixos.verification.services = [
-      "kiosk.service"
-      "systemd-networkd.service"
-      "systemd-resolved.service"
-      "wpa_supplicant-${wan}.service"
-    ];
+    atomixos.verification = {
+      onFirstBoot = true;
+      services = [ "kiosk.service" ];
+    };
     hardware.graphics.enable = true;
     fonts.fontconfig.enable = lib.mkForce true;
     fonts.packages = [ pkgs.dejavu_fonts ];
@@ -90,7 +77,6 @@ in
     };
 
     systemd.tmpfiles.rules = [
-      "z ${wifiConfig} 0640 root wpa_supplicant -"
       "z ${dashboard} 0640 root kiosk -"
     ];
     # Repart may already have created boot B when provisioning is interrupted.
@@ -114,7 +100,7 @@ in
         PrivateMounts = true;
       };
       script = ''
-        exec ${pkgs.bash}/bin/bash ${../scripts/kiosk-seed.sh} ${wifiConfig} ${dashboard}
+        exec ${pkgs.bash}/bin/bash ${../scripts/kiosk-seed.sh} ${dashboard}
       '';
     };
 

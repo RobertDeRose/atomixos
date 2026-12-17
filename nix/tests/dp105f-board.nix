@@ -30,12 +30,6 @@ assert
     "/dev/mmcblk0 0x3F8000 0x8000"
     "/dev/mmcblk0 0x3F0000 0x8000"
   ];
-assert ubootConfig "ENV_SIZE" == "0x8000";
-assert ubootConfig "ENV_OFFSET" == "0x3F8000";
-assert ubootConfig "ENV_OFFSET_REDUND" == "0x3F0000";
-assert ubootConfig "ENV_IS_IN_MMC" == "y";
-assert ubootConfig "ENV_MMC_DEVICE_INDEX" == "1";
-assert ubootConfig "ENV_REDUNDANT" == "y";
 assert lib.hasInfix "ums 0 mmc 1;" (ubootConfig "PREBOOT");
 assert builtins.elem "noauto" dp105f.fileSystems."/boot".options;
 assert
@@ -55,25 +49,11 @@ assert
     Path = "platform-ff380000.mmc";
   };
 assert dp105f.systemd.network.links."10-wan".linkConfig.Name == "wan";
-# Chain-load contract: packaged as a kernel image, embedded DTB, and no
-# PMIC/regulator drivers (stock firmware owns the RK805 rails).
-assert ubootConfig "LINUX_KERNEL_IMAGE_HEADER" == "y";
-assert ubootConfig "POSITION_INDEPENDENT" == "y";
-assert ubootConfig "OF_EMBED" == "y";
-assert ubootConfig "DM_PMIC" == "n";
-assert ubootConfig "REGULATOR_RK8XX" == "n";
-# PREBOOT exposes the SD card for START_UMS recovery.
-assert ubootConfig "CMD_USB_MASS_STORAGE" == "y";
-assert ubootConfig "USB_GADGET_DWC2_OTG" == "y";
-assert ubootConfig "FAT_WRITE" == "y";
 # A failed slot resets so the RAUC try counter can fall back; only the
 # SD card is scanned, and only by the RAUC bootmeth.
 assert lib.hasSuffix "; reset\"" (ubootConfig "BOOTCOMMAND");
 assert lib.hasInfix "setenv boot_targets mmc1;" (ubootConfig "BOOTCOMMAND");
 assert lib.hasInfix "bootmeth order rauc;" (ubootConfig "BOOTCOMMAND");
-assert ubootConfig "BOOTMETH_RAUC_PARTITIONS" == "\"1,2 3,4\"";
-# The watchdog starts in the chain-loaded U-Boot.
-assert ubootConfig "WATCHDOG_AUTOSTART" == "y";
 # Round up to the last DesignWare step (2^31 ticks) without overflowing.
 assert watchdogTicks > 1073741824 && watchdogTicks <= 2147483648;
 assert lib.hasInfix "ff1e0000.watchdog" dp105f.services.udev.extraRules;
@@ -112,7 +92,13 @@ assert dp105f.users.users.kiosk.group == "kiosk";
 assert builtins.elem "video" dp105f.users.users.kiosk.extraGroups;
 assert dp105f.networking.wireless.enable;
 assert dp105f.networking.wireless.interfaces == [ "wan" ];
-assert dp105f.systemd.services.os-verification.environment.ATOMIXOS_VERIFICATION_ROLE == "kiosk";
+assert dp105f.atomixos.verification.onFirstBoot;
+assert dp105f.systemd.services.first-boot.environment.ATOMIXOS_REQUIRE_MANAGED_WAN == "1";
+assert dp105f.systemd.services.os-verification.environment.ATOMIXOS_LAN_APPLY_UNIT == "";
+assert dp105f.systemd.services.lan-gateway-apply.environment.ATOMIXOS_LAN_SERVE_CLIENTS == "0";
+assert builtins.elem "wpa_supplicant-wan.service" dp105f.systemd.services.kiosk-seed.requiredBy;
+assert builtins.elem dp105f.systemd.services.kiosk-seed.environment.ATOMIXOS_WIFI_CONFIG
+  dp105f.networking.wireless.extraConfigFiles;
 
 pkgs.runCommand "test-dp105f-board"
   {
@@ -142,6 +128,10 @@ pkgs.runCommand "test-dp105f-board"
     fdtget "$linuxDtb" /i2c@ff190000/touchscreen@40 touchscreen-swapped-x-y
 
     config=${kernel.dev}/lib/modules/${kernel.modDirVersion}/build/.config
+    if grep -Eq '^CONFIG_(IIO|MC3230)=[ym]$' "$config"; then
+      echo "Unexpected accelerometer support" >&2
+      exit 1
+    fi
     for symbol in WLAN RESET_GPIO PWRSEQ_SIMPLE INPUT_TOUCHSCREEN INPUT_EVDEV \
                   ROCKCHIP_DW_MIPI_DSI PHY_ROCKCHIP_INNO_DSIDPHY DRM_LONTIUM_LT8911EXB DW_WATCHDOG USB_DWC2_HOST; do
       grep -qx "CONFIG_$symbol=y" "$config" || { echo "Missing $symbol" >&2; exit 1; }

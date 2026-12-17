@@ -1,3 +1,4 @@
+# Provisioning CLI shared by first-boot and os-verification.
 { pkgs }:
 pkgs.python3Packages.buildPythonApplication {
   pname = "atomixos-provision";

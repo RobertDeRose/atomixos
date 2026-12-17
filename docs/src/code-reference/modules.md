@@ -154,7 +154,7 @@ The Rockchip boards use the `rockchip` fragment. QEMU uses the shared baseline w
 - `baseKernelConfig`: the common baseline.
 - `optionalKernelConfig`: USB serial support (`USB_SERIAL_FTDI_SIO`, `USB_SERIAL_CP210X` as modules).
 - `rockchipKernelConfig`: the Rockchip board layer. It limits SoC support to `ARCH_ROCKCHIP`, disables PCI, unused
-  filesystems, and the audio drivers neither board uses, and builds the USB Ethernet drivers as modules: `USB_USBNET`,
+  filesystems and unused audio drivers. It builds the USB Ethernet drivers as modules, including `USB_USBNET`,
   `USB_RTL8152`, `USB_NET_AX88179_178A`, `USB_NET_CDCETHER`.
 
 | Category     | Options                                                    | Build                    |
@@ -181,19 +181,8 @@ Rock64 (RK3328) kernel options, device tree, U-Boot environment access, and RAUC
   enabled with the `external` backend.
 - `/etc/fw_env.config` points the U-Boot environment tools at SPI flash: `/dev/mtd0 0x140000 0x2000 0x1000`.
 - The WAN NIC is matched by `atomixos.network.wanLinkMatch.Path = "platform-ff540000.ethernet"`.
-- RAUC is enabled (compatible `rock64`) with these slots:
-
-```nix
-atomixos.rauc = {
-  enable = lib.mkDefault true;
-  slots = {
-    boot0 = "/dev/mmcblk1p1";     # boot-a
-    boot1 = "/dev/mmcblk1p3";     # boot-b
-    rootfs0 = "/dev/mmcblk1p2";   # rootfs-a
-    rootfs1 = "/dev/mmcblk1p4";   # rootfs-b
-  };
-};
-```
+- Sets `boot.initrd.systemd.repart.device` to `/dev/mmcblk1`. The [Rockchip module](#hardware-rockchipnix)
+  derives the mount and slot paths. RAUC uses compatible `rock64`.
 
 ## hardware-cm3.nix
 
@@ -203,8 +192,8 @@ Radxa CM3 (RK3566) on the CM3 IO Board. See [Radxa CM3](../cm3.md).
   power domains, the TCS4525 CPU regulator (`REGULATOR_FAN53555`), and SCMI clocks and cpufreq. It has no audio: the
   CM3 IO device tree defines no RK809 codec card, and its HDMI sound card needs display drivers the kernel leaves out.
 - The `rockchip/rk3566-radxa-cm3-io.dtb` device tree.
-- Fixed `/dev/mmcblk0pN` eMMC paths for `/boot`, `/data`, systemd-repart, and the RAUC slots; RAUC compatible
-  `radxa-cm3-io`.
+- Sets `boot.initrd.systemd.repart.device` to `/dev/mmcblk0` for the [shared slot layout](#hardware-rockchipnix).
+  RAUC uses compatible `radxa-cm3-io`.
 - `/etc/fw_env.config` points at the two redundant U-Boot environment copies in the eMMC boot gap (`0x3F8000` and
   `0x3F0000`, 32 KiB each).
 - The WAN NIC (GMAC1) is matched by `atomixos.network.wanLinkMatch.Path = "platform-fe010000.ethernet"`.
@@ -223,23 +212,25 @@ C-Link CL-RK3326-DP105F (Pastigio FRAME156). See the [frame guide](../dp105f.md)
 - Targets microSD (`/dev/mmcblk0`). Initrd requires an SD card on `ff370000.mmc` before repartitioning.
   `fw_env.config` points at the two [raw environment copies](derivations.md#uboot-mmcnix).
   Boot A uses a restrictive FAT mask to protect WiFi credentials.
-- Matches the WiFi uplink on `platform-ff380000.mmc` and configures the supplicant with
-  `atomixos.kiosk.wifiConfig`. The optional wired interface retains the management address.
+- Matches the WiFi uplink on `platform-ff380000.mmc`. The supplicant and seed importer share
+  `/data/kiosk/wpa_supplicant.conf`. The hardware module orders seed import before association
+  and requires the supplicant, networkd, resolved and a managed uplink during verification.
+  The optional wired interface retains the management address.
 - Links the watchdog at `ff1e0000` to `/dev/watchdog-internal`, enables bootloader handoff checks
   and lets the `video` group adjust backlight brightness and power.
 
 ## kiosk-dp105f.nix
 
-Runs Chromium under Cage as `kiosk`. The kiosk role supplies `kiosk.service`, the WAN supplicant,
-`systemd-networkd.service` and `systemd-resolved.service` to `atomixos.verification.services`.
+Runs Chromium under Cage as `kiosk`. The module adds `kiosk.service` to the required services and
+enables [sustained verification](#os-verificationnix) on first boot.
 
-| Option under `atomixos.kiosk` | Default                           | Contract                                                |
-|-------------------------------|-----------------------------------|---------------------------------------------------------|
-| `wifiConfig`                  | `/data/kiosk/wpa_supplicant.conf` | Read-only path shared by seed import and the supplicant |
-| `display.rotation`            | `"90"`                            | `normal`, `90`, `180` or `270` as a string              |
-| `display.output`              | `"DSI-1"`                         | Exact Wayland output name for the panel and touchscreen |
+| Option under `atomixos.kiosk` | Default   | Contract                                                |
+|-------------------------------|-----------|---------------------------------------------------------|
+| `display.rotation`            | `"90"`    | `normal`, `90`, `180` or `270` as a string              |
+| `display.output`              | `"DSI-1"` | Exact Wayland output name for the panel and touchscreen |
 
-`kiosk-seed.service` imports the files before the supplicant and browser start.
+`kiosk-seed.service` imports the [WiFi and dashboard seeds](../dp105f.md#configure-wifi-and-the-dashboard)
+before the supplicant, browser and first-boot service start. It releases boot A even when a copy fails.
 The launcher prefers the configured connector and falls back to the first output reported by `wlr-randr`.
 The hardware module sets `WL_OUTPUT` for `silead_ts` through udev before Cage starts. This associates
 touch with the configured display so the compositor can apply rotation on top of the device tree's axis
@@ -345,6 +336,7 @@ ports plus the platform-required ones (TCP 22, 53, 8080; UDP 53, 67, 68, 123).
 
 Both roles apply the static LAN address for management. The kiosk omits dnsmasq and runs chrony
 in client mode (`port 0`). Only gateways serve DHCP, DNS and NTP to isolated LAN devices.
+The same gateway configuration adds `dnsmasq.service` and the LAN application check to slot verification.
 `lan-gateway-apply.service` renders provisioned settings, falling back to `defaults/lan.json`
 installed at `/etc/atomixos/lan-defaults.json`.
 
@@ -371,7 +363,7 @@ RAUC A/B configuration. Defines `atomixos.rauc.*` and maps it onto the upstream 
 
 | Option                    | Type            | Default                   | Description                                                                   |
 |---------------------------|-----------------|---------------------------|-------------------------------------------------------------------------------|
-| `enable`                  | bool            | `false`                   | Enable RAUC (both boards set it to `true`)                                    |
+| `enable`                  | bool            | `false`                   | Enable RAUC (enabled on all Rockchip boards)                                  |
 | `compatible`              | string          | `"rock64"`                | RAUC compatible string (`radxa-cm3-io` on CM3, `pastigio-frame156` on DP105F) |
 | `bootloader`              | enum            | `"uboot"`                 | `barebox`, `grub`, `uboot`, `efi`, `custom`, `noop`                           |
 | `statusFile`              | string          | `/data/rauc/status.raucs` | RAUC status file                                                              |
@@ -435,10 +427,16 @@ than the floor is never saved, and each save is flushed (file, then directory) b
 
 ## os-verification.nix
 
-Checks every boot after provisioning when RAUC is enabled. `nix/verification.nix` supplies the same
-script, dependencies and environment to kiosk first boot. `atomixos.verification.services` lists
-the units that must stay active for the selected role. Gateways require `dnsmasq.service`.
-See [verification steps](scripts.md#os-verificationsh).
+With RAUC enabled, `os-verification.service` runs on each boot after provisioning. When requested,
+first boot uses the same [checks](scripts.md#os-verificationsh) before confirming the slot.
+`nix/verification.nix` supplies both callers with the script, dependencies and environment.
+
+| Option under `atomixos.verification` | Default | Purpose                                                           |
+|--------------------------------------|---------|-------------------------------------------------------------------|
+| `services`                           | `[ ]`   | Additional units that must stay active. Common checks always run. |
+| `onFirstBoot`                        | `false` | Run sustained checks during initial provisioning.                 |
+| `requireManagedWan`                  | `false` | Reject an unmanaged or unlisted networkd uplink.                  |
+| `lanApplyUnit`                       | `null`  | Require this unit to succeed and verify the LAN address when set. |
 
 | Setting   | Value                                             |
 |-----------|---------------------------------------------------|
@@ -467,18 +465,17 @@ OTA update polling. Created only when RAUC is enabled and `useHawkbit` is `false
 
 First-boot provisioning, the bootstrap API, and the root workers that apply and export configuration.
 
-| Unit                                          | Purpose                                                                                                      |
-|-----------------------------------------------|--------------------------------------------------------------------------------------------------------------|
-| `first-boot.service`                          | Runs `scripts/first-boot.sh` until `/data/.completed_first_boot` exists                                      |
-| `kiosk-seed.service`                          | Imports WiFi credentials and the dashboard URL on the [frame](../dp105f.md#configure-wifi-and-the-dashboard) |
-| `atomixos-bootstrap.socket` / `.service`      | Socket-activated `atomixos-provision serve` on port 8080                                                     |
-| `atomixos-provision-apply.path` / `.service`  | Applies staged provisioning jobs as root                                                                     |
-| `atomixos-provision-apply-retry.timer`        | Retries finalizing retained provisioning claims                                                              |
-| `atomixos-config-recover.service`             | Recovers an interrupted config promotion                                                                     |
-| `atomixos-provision-export.path` / `.service` | Exports allowlisted configuration bundles as root                                                            |
-| `atomixos-provision-export.timer`             | Expires abandoned exports                                                                                    |
-| `quadlet-sync.service`                        | Syncs provisioned Quadlet units                                                                              |
-| `atomixos-apply-users.service`                | Materializes managed users from provisioned config                                                           |
+| Unit                                          | Purpose                                                                 |
+|-----------------------------------------------|-------------------------------------------------------------------------|
+| `first-boot.service`                          | Runs `scripts/first-boot.sh` until `/data/.completed_first_boot` exists |
+| `atomixos-bootstrap.socket` / `.service`      | Socket-activated `atomixos-provision serve` on port 8080                |
+| `atomixos-provision-apply.path` / `.service`  | Applies staged provisioning jobs as root                                |
+| `atomixos-provision-apply-retry.timer`        | Retries finalizing retained provisioning claims                         |
+| `atomixos-config-recover.service`             | Recovers an interrupted config promotion                                |
+| `atomixos-provision-export.path` / `.service` | Exports allowlisted configuration bundles as root                       |
+| `atomixos-provision-export.timer`             | Expires abandoned exports                                               |
+| `quadlet-sync.service`                        | Syncs provisioned Quadlet units                                         |
+| `atomixos-apply-users.service`                | Materializes managed users from provisioned config                      |
 
 `first-boot.service` and `os-verification.service` are mutually exclusive through the
 `/data/.completed_first_boot` sentinel. The bootstrap socket listens on `0.0.0.0:8080` with the `network` transport and

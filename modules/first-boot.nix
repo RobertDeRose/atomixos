@@ -39,7 +39,7 @@ let
     builtins.readFile ../scripts/quadlet-sync.sh
   );
   provisionCli = import ../nix/provision-cli.nix { inherit pkgs; };
-  verifyFirstBoot = config.atomixos.rauc.enable && (config.atomixos.role or "gateway") == "kiosk";
+  verifyFirstBoot = config.atomixos.rauc.enable && config.atomixos.verification.onFirstBoot;
   verification = import ../nix/verification.nix { inherit config lib pkgs; };
   configRecoveryScript = pkgs.writeShellScript "atomixos-config-recover" ''
     set -euo pipefail

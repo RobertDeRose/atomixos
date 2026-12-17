@@ -8,7 +8,9 @@
 }:
 let
   wan = config.atomixos.network.wanInterface;
-  wifiConfig = config.atomixos.kiosk.wifiConfig;
+  # Keep credentials outside the atomically replaced provisioning tree.
+  wifiConfig = "/data/kiosk/wpa_supplicant.conf";
+  supplicant = "wpa_supplicant-${wan}.service";
   # Linux mmc0 is the SD slot (ff370000). U-Boot numbers that slot mmc 1.
   sd = "/dev/mmcblk0";
 
@@ -44,9 +46,6 @@ let
     CPUFREQ_DT = lib.mkForce yes;
     ARM_ROCKCHIP_CPUFREQ = lib.mkForce yes;
 
-    # Expose raw readings from the board's MC3230. Cage rotation stays fixed.
-    IIO = lib.mkForce yes;
-    MC3230 = lib.mkForce yes;
   };
 
   # VOP drives the panel through the DSI host and LT8911EXB bridge.
@@ -157,6 +156,20 @@ in
   # Restrict FAT credentials even when first boot mounts the card again.
   fileSystems."/boot".options = [ "umask=0077" ];
 
+  atomixos.verification = {
+    requireManagedWan = true;
+    services = [
+      supplicant
+      "systemd-networkd.service"
+      "systemd-resolved.service"
+    ];
+  };
+  systemd.tmpfiles.rules = [ "z ${wifiConfig} 0640 root wpa_supplicant -" ];
+  systemd.services.kiosk-seed = {
+    environment.ATOMIXOS_WIFI_CONFIG = wifiConfig;
+    before = [ supplicant ];
+    requiredBy = [ supplicant ];
+  };
   networking.wireless = {
     enable = true;
     interfaces = [ wan ];

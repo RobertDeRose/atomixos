@@ -1,4 +1,7 @@
-"""Applies the compositor transform and opens the frame dashboard."""
+"""Applies the compositor transform and opens the frame dashboard.
+
+Usage: kiosk-launcher.py <rotation> <output> <wlr-randr> <chromium> <dashboard-file>
+"""
 
 import os
 import re
@@ -7,6 +10,10 @@ import sys
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
+
+
+DISPLAY_ATTEMPTS = 20
+DISPLAY_RETRY_SECONDS = 0.25
 
 
 def apply_rotation(rotation: str, preferred_output: str, wlr_randr: str) -> None:
@@ -18,7 +25,7 @@ def apply_rotation(rotation: str, preferred_output: str, wlr_randr: str) -> None
         wlr_randr: Path to the output management tool.
     """
     last_error = "no outputs reported"
-    for _ in range(20):
+    for _ in range(DISPLAY_ATTEMPTS):
         try:
             listing = subprocess.run([wlr_randr], capture_output=True, text=True, timeout=5)
             outputs = re.findall(r'^(\S+)\s+"', listing.stdout, re.MULTILINE)
@@ -38,7 +45,7 @@ def apply_rotation(rotation: str, preferred_output: str, wlr_randr: str) -> None
                 )
                 if result.returncode == 0:
                     print(
-                        "kiosk: output " + output + " transform " + rotation,
+                        f"kiosk: output {output} transform {rotation}",
                         file=sys.stderr,
                     )
                     return
@@ -47,9 +54,9 @@ def apply_rotation(rotation: str, preferred_output: str, wlr_randr: str) -> None
                 last_error = listing.stderr.strip()
         except (OSError, subprocess.TimeoutExpired) as error:
             last_error = str(error)
-        time.sleep(0.25)
+        time.sleep(DISPLAY_RETRY_SECONDS)
     print(
-        "kiosk: could not apply transform " + rotation + ": " + last_error,
+        f"kiosk: could not apply transform {rotation}: {last_error}",
         file=sys.stderr,
     )
 
@@ -80,7 +87,7 @@ def dashboard_url(path: Path) -> str:
 
 
 def main() -> None:
-    """Starts Chromium as the Cage client once the Wayland display is ready."""
+    """Applies the requested transform and starts Chromium with the supplied dashboard file."""
     rotation, output, randr, chromium, dashboard = sys.argv[1:]
     apply_rotation(rotation, output, randr)
     # Keep the URL a single literal argument even when it contains shell metacharacters.

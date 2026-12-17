@@ -20,13 +20,20 @@ let
   ++ verification.dependencies;
 in
 {
-  options.atomixos.verification.services = lib.mkOption {
-    type = lib.types.listOf lib.types.str;
-    description = "Role-specific systemd units that must stay active during slot verification.";
+  options.atomixos.verification = {
+    services = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Additional systemd units that must stay active during slot verification.";
+    };
+    onFirstBoot = lib.mkEnableOption "sustained slot verification during initial provisioning";
+    requireManagedWan = lib.mkEnableOption "verification that networkd manages the uplink";
+    lanApplyUnit = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "When set, check this unit and the configured LAN address at each sample.";
+    };
   };
-  config.atomixos.verification.services = lib.mkIf (config.atomixos.role == "gateway") [
-    "dnsmasq.service"
-  ];
   config.systemd.services.os-verification = lib.mkIf cfg.enable {
     description = "OS update verification - local health check";
     after = dependencies;

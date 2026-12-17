@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# First boot verifies without committing. Later boots also restore RAUC tries.
+# Check slot health and mark the slot good unless first boot passes --no-commit.
 set -euo pipefail
 
 SUSTAIN_DURATION="${ATOMIXOS_VERIFICATION_SUSTAIN_DURATION:-60}"
@@ -10,7 +10,8 @@ LAN_DEFAULTS_FILE="${ATOMIXOS_LAN_DEFAULTS_FILE:-/etc/atomixos/lan-defaults.json
 WAN_INTERFACE="${ATOMIXOS_WAN_INTERFACE:-wan}"
 LAN_INTERFACE="${ATOMIXOS_LAN_INTERFACE:-lan}"
 REQUIRE_WATCHDOG="${ATOMIXOS_REQUIRE_WATCHDOG:-0}"
-ROLE="${ATOMIXOS_VERIFICATION_ROLE:-gateway}"
+REQUIRE_MANAGED_WAN="${ATOMIXOS_REQUIRE_MANAGED_WAN:-0}"
+LAN_APPLY_UNIT="${ATOMIXOS_LAN_APPLY_UNIT:-}"
 
 log() { echo "[os-verification] $*" >&2; }
 
@@ -101,8 +102,8 @@ check_wan_interface() {
 	fi
 	# networkctl columns: IDX LINK TYPE OPERATIONAL SETUP
 	read -r _ _ _ _ setup _ < <(networkctl list --no-legend --no-pager "$WAN_INTERFACE" 2>/dev/null) || true
-	# An unmanaged or unlisted radio leaves the kiosk without an uplink.
-	if [[ $setup == failed || ($ROLE == kiosk && (-z $setup || $setup == unmanaged)) ]]; then
+	# An uplink that depends on networkd must be listed and managed.
+	if [[ $setup == failed || ($REQUIRE_MANAGED_WAN == 1 && (-z $setup || $setup == unmanaged)) ]]; then
 		log "  FAIL $WAN_INTERFACE (WAN) network configuration failed (setup: ${setup:-none})"
 		return 1
 	fi
@@ -170,11 +171,10 @@ run_health_checks() {
 	for service in "${services[@]}"; do
 		check_service "$service" || system_ok=false
 	done
-	if [[ $ROLE == gateway ]]; then
-		check_apply_unit "lan-gateway-apply.service" || system_ok=false
+	if [[ -n $LAN_APPLY_UNIT ]]; then
+		check_apply_unit "$LAN_APPLY_UNIT" || system_ok=false
 		check_lan_gateway_ip || system_ok=false
 	fi
-	check_service "chronyd.service" || system_ok=false
 	check_apply_unit "provisioned-firewall-inbound.service" || system_ok=false
 	check_wan_interface || system_ok=false
 	first-boot-provision check-health "$CONFIG_ROOT" || system_ok=false
@@ -183,14 +183,8 @@ run_health_checks() {
 	[ "$system_ok" = "true" ]
 }
 
-case "$ROLE" in
-gateway | kiosk) ;;
-*)
-	log "FAIL unknown verification role: $ROLE"
-	exit 1
-	;;
-esac
-read -ra services <<<"${ATOMIXOS_VERIFY_SERVICES:?Missing verification services}"
+# Time synchronization is common to every system, even with no extra units.
+read -ra services <<<"chronyd.service ${ATOMIXOS_VERIFY_SERVICES?Missing verification services}"
 case "${1:-}" in
 --no-commit) ;;
 "") read_boot_slot ;;

@@ -78,7 +78,7 @@ selected a slot and decremented its tries. A `START_UMS=1` request is normally h
 8. Set the kernel command line (NixOS `boot.kernelParams`, the board's base arguments, and `root=fstab`) and `booti`.
    If `booti` returns, `reset`.
 
-Console: `console=ttyS2,1500000` (UART2 on both boards).
+Console: `console=ttyS2,1500000` (UART2 on all Rockchip boards).
 
 ## Runtime Scripts
 
@@ -99,7 +99,9 @@ These scripts run on the device, started by the systemd units in [NixOS Modules]
 
 ### kiosk-seed.sh and kiosk-launcher.py
 
-`kiosk-seed.sh` copies [frame settings](../dp105f.md#configure-wifi-and-the-dashboard) from boot A.
+`kiosk-seed.sh` copies [frame settings](../dp105f.md#configure-wifi-and-the-dashboard) from boot A
+to the WiFi path in `ATOMIXOS_WIFI_CONFIG` and the dashboard path passed as its argument.
+It unmounts the partition on exit, including after a failed copy.
 Inside Cage, `kiosk-launcher.py` attempts the configured transform, reports the selected output
 or failure in the journal, validates the URL and starts Chromium. A missing or invalid URL opens
 `about:blank`. Failure to rotate does not prevent browser startup.
@@ -161,7 +163,8 @@ outside managed state.
 ### lan-gateway-apply.py
 
 Renders the management address and host entries from `/data/config/lan-settings.json` with defaults
-from `defaults/lan.json`. Only gateways render dnsmasq and chrony LAN serving settings.
+from `defaults/lan.json`. With `ATOMIXOS_LAN_SERVE_CLIENTS=1`, it also renders dnsmasq and chrony
+LAN serving settings. The frame sets this flag to `0`.
 
 ### provisioned-firewall-inbound.py
 

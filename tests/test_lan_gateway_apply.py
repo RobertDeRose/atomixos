@@ -221,10 +221,10 @@ def test_host_network_rejects_unknown_keys_and_invalid_values(tmp_path, monkeypa
         module.load_host_network_settings()
 
 
-@pytest.mark.parametrize("role", ["gateway", "kiosk"])
-def test_lan_services_by_role(tmp_path, monkeypatch, role):
+@pytest.mark.parametrize("serve_clients", ["1", "0"])
+def test_lan_service_settings(tmp_path, monkeypatch, serve_clients):
     """Both roles keep management access, but only gateways serve DHCP and time."""
-    monkeypatch.setenv("ATOMIXOS_ROLE", role)
+    monkeypatch.setenv("ATOMIXOS_LAN_SERVE_CLIENTS", serve_clients)
     module = isolated_module(tmp_path, monkeypatch)
     dnsmasq_dir = tmp_path / "dnsmasq.d"
     hosts_file = tmp_path / "dnsmasq-hosts"
@@ -265,7 +265,7 @@ def test_lan_services_by_role(tmp_path, monkeypatch, role):
 
     assert "Address=10.44.0.1/24" in module.NETWORK_FILE.read_text()
     assert "server time.cloudflare.com iburst" in chrony_file.read_text()
-    if role == "kiosk":
+    if serve_clients == "0":
         assert not (dnsmasq_dir / "atomixos-lan.conf").exists()
         assert not hosts_file.exists()
         assert "allow " not in chrony_file.read_text()

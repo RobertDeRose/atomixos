@@ -3,7 +3,6 @@
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from shutil import which
 
@@ -45,11 +44,13 @@ first-boot-provision() {
 """
 
 
-def verify(role="kiosk", *, failed="", link="offline", setup="configuring"):
+def verify(tmp_path, *, services=KIOSK_SERVICES, lan=False, failed="", link="offline", setup="configuring"):
     """Runs two sustained samples on a simulated boot slot.
 
     Args:
-        role: Board role or None for the default gateway.
+        tmp_path: Directory for the test configuration and kernel command line.
+        services: Space-separated extra units, optionally empty.
+        lan: Whether to require a wired gateway and its address.
         failed: Unit that becomes unhealthy during verification.
         link: Simulated address history.
         setup: WAN setup state returned by networkctl.
@@ -67,68 +68,75 @@ def verify(role="kiosk", *, failed="", link="offline", setup="configuring"):
         "LINK": link,
         "SETUP": setup,
     }
-    env["ATOMIXOS_VERIFY_SERVICES"] = KIOSK_SERVICES if role == "kiosk" else "dnsmasq.service"
-    if role is not None:
-        env["ATOMIXOS_VERIFICATION_ROLE"] = role
-    with tempfile.TemporaryDirectory() as tmp:
-        env["ATOMIXOS_CONFIG_ROOT"] = tmp
-        Path(tmp, "cmdline").write_text("rauc.slot=boot.1\n")
-        script = VERIFY.replace("/proc/cmdline", "cmdline")
-        return subprocess.run(
-            [BASH, "-s"],
-            input=STUBS + script,
-            env=env,
-            cwd=tmp,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
+    env["ATOMIXOS_VERIFY_SERVICES"] = services
+    env["ATOMIXOS_REQUIRE_MANAGED_WAN"] = "0" if lan else "1"
+    if lan:
+        env["ATOMIXOS_LAN_APPLY_UNIT"] = "lan-gateway-apply.service"
+    env["ATOMIXOS_CONFIG_ROOT"] = str(tmp_path)
+    (tmp_path / "cmdline").write_text("rauc.slot=boot.1\n")
+    script = VERIFY.replace("/proc/cmdline", "cmdline")
+    return subprocess.run(
+        [BASH, "-s"],
+        input=STUBS + script,
+        env=env,
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
 
 
-def test_kiosk_without_lan_or_lease():
+def test_empty_service_list_keeps_common_checks(tmp_path):
+    """A system without additional units still verifies shared services."""
+    assert verify(tmp_path, services="").returncode == 0
+    failed = verify(tmp_path, services="", failed="chronyd.service")
+    assert failed.returncode != 0
+    assert "confirmed" not in failed.stdout
+
+
+def test_kiosk_without_lan_or_lease(tmp_path):
     """An offline kiosk can confirm once."""
-    result = verify()
+    result = verify(tmp_path)
     assert result.returncode == 0, result.stderr
     assert result.stdout.count("confirmed") == 1
     assert "dnsmasq" not in result.stdout
     assert "lan-gateway" not in result.stdout
 
 
-def test_kiosk_remains_healthy_across_lease_loss_and_recovery():
+def test_kiosk_remains_healthy_across_lease_loss_and_recovery(tmp_path):
     """Losing a lease alone does not block confirmation."""
-    result = verify(link="reconnect")
+    result = verify(tmp_path, link="reconnect")
     assert result.returncode == 0, result.stderr
     assert result.stderr.count("WAN address: 192.0.2.2") == 2
     assert result.stderr.count("has no WAN address") == 1
 
 
-def test_local_service_regression_blocks_confirmation():
+@pytest.mark.parametrize("unit", [*KIOSK_SERVICES.split(), "chronyd.service", "demo.service"])
+def test_local_service_regression_blocks_confirmation(tmp_path, unit):
     """A service failure between samples prevents confirmation."""
-    for service in ("kiosk", "wpa_supplicant-radio", "systemd-networkd", "systemd-resolved", "chronyd", "demo"):
-        result = verify(failed=f"{service}.service")
-        assert result.returncode != 0
-        assert "regressed during sustained check" in result.stderr
-        assert "confirmed" not in result.stdout
+    result = verify(tmp_path, failed=unit)
+    assert result.returncode != 0
+    assert "regressed during sustained check" in result.stderr
+    assert "confirmed" not in result.stdout
 
 
-def test_broken_uplink_blocks_confirmation():
+@pytest.mark.parametrize("setup", ["failed", "missing", "unmanaged", ""])
+def test_broken_uplink_blocks_confirmation(tmp_path, setup):
     """Missing or unmanaged WiFi prevents confirmation."""
-    for setup in ("failed", "missing", "unmanaged", ""):
-        result = verify(setup=setup)
-        assert result.returncode != 0
-        assert "confirmed" not in result.stdout
+    result = verify(tmp_path, setup=setup)
+    assert result.returncode != 0
+    assert "confirmed" not in result.stdout
 
 
-def test_gateway_still_requires_lan_and_gateway_services():
+def test_gateway_still_requires_lan_and_gateway_services(tmp_path):
     """The gateway still checks its LAN address and local services."""
-    result = verify(role=None, link="gateway")
+    result = verify(tmp_path, services="dnsmasq.service", lan=True, link="gateway")
     assert result.returncode == 0, result.stderr
     assert "confirmed" in result.stdout
     assert "dnsmasq.service" in result.stdout
     assert "lan-gateway-apply.service" in result.stdout
     assert "kiosk.service" not in result.stdout
-    assert "confirmed" not in verify(role="gateway").stdout
-    assert "confirmed" not in verify(role="unknown", link="gateway").stdout
+    assert "confirmed" not in verify(tmp_path, services="dnsmasq.service", lan=True).stdout
 
 
 def run_first_boot(tmp_path, *, failed="", frame=True, setup="configuring", watchdog=False):
@@ -188,7 +196,7 @@ def run_first_boot(tmp_path, *, failed="", frame=True, setup="configuring", watc
     }
     if frame:
         env["ATOMIXOS_RETRY_BOOT_SEED"] = "1"
-        env["ATOMIXOS_VERIFICATION_ROLE"] = "kiosk"
+        env["ATOMIXOS_REQUIRE_MANAGED_WAN"] = "1"
         env["ATOMIXOS_VERIFY_SERVICES"] = KIOSK_SERVICES
         env["ATOMIXOS_FIRST_BOOT_VERIFY"] = str(checker)
     return subprocess.run(
@@ -254,6 +262,16 @@ def test_first_boot_stops_on_activation_failure(tmp_path, boot_source, failed):
     assert (tmp_path / "sentinel").exists()
 
 
+@pytest.mark.parametrize("failed", ["import", "complete-initial"])
+def test_seed_failure_blocks_confirmation(tmp_path, failed):
+    """A failed import or promotion never confirms the active slot."""
+    (tmp_path / "seed.toml").write_text("version = 1\n")
+    result = run_first_boot(tmp_path, failed=failed)
+    assert result.returncode != 0
+    assert "mark-good" not in result.stdout
+    assert not (tmp_path / "sentinel").exists()
+
+
 @pytest.mark.usefixtures("boot_source")
 def test_first_boot_samples_apps_during_verification(tmp_path):
     """A required app failure blocks confirmation even when the kiosk stays healthy."""
@@ -300,17 +318,49 @@ def test_first_boot_requires_wan_setup_and_watchdog(tmp_path, failure):
     assert not (tmp_path / "sentinel").exists()
 
 
-def test_interrupted_seed_preserves_completed_files(tmp_path):
-    """Missing WiFi blocks confirmation and partial copies are retried."""
+def run_kiosk_seed(tmp_path, failure=""):
+    """Imports frame seeds using a simulated boot mount.
+
+    Args:
+        tmp_path: Directory containing boot and kiosk data.
+        failure: Command to fail after the mount.
+
+    Returns:
+        Completed seed process with its exit status and diagnostics.
+    """
     script = (ROOT / "scripts/kiosk-seed.sh").read_text().replace("/boot", "boot")
     stubs = """
         mount() { :; }
-        umount() { :; }
+        umount() { echo "$1" >> unmounted; }
+        mv() { [[ "$FAIL" != mv ]] && command mv "$@"; }
         sync() { :; }
         install() {
-            if [[ $1 == -d ]]; then mkdir -p "$4"; else cp "$5" "$6"; fi
+            if [[ $1 == -d ]]; then mkdir -p "$4"; else [[ "$FAIL" != install ]] && cp "$5" "$6"; fi
         }
     """
+    return subprocess.run(
+        [BASH, "-c", stubs + script, "seed", "kiosk/dashboard.url"],
+        env={**os.environ, "ATOMIXOS_WIFI_CONFIG": "kiosk/wpa_supplicant.conf", "FAIL": failure},
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("failure", ["install", "mv"])
+def test_kiosk_seed_unmounts_after_failed_copy(tmp_path, failure):
+    """A failed seed write releases boot A without publishing partial credentials."""
+    (tmp_path / "boot").mkdir()
+    (tmp_path / "boot/wpa_supplicant.conf").write_text("network={}")
+    result = run_kiosk_seed(tmp_path, failure)
+    assert result.returncode != 0
+    assert (tmp_path / "unmounted").read_text().splitlines() == ["boot"]
+    assert not (tmp_path / "kiosk/wpa_supplicant.conf").exists()
+
+
+def test_interrupted_seed_preserves_completed_files(tmp_path):
+    """Missing WiFi blocks confirmation and partial copies are retried."""
     boot = tmp_path / "boot"
     boot.mkdir()
     (boot / "dashboard.url").write_text("https://initial.invalid")
@@ -318,13 +368,7 @@ def test_interrupted_seed_preserves_completed_files(tmp_path):
     for wifi in (None, "", "network={}"):
         if wifi is not None:
             (boot / "wpa_supplicant.conf").write_text(wifi)
-        result = subprocess.run(
-            [BASH, "-c", stubs + script, "seed", "kiosk/wpa_supplicant.conf", "kiosk/dashboard.url"],
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        result = run_kiosk_seed(tmp_path)
         if wifi:
             assert result.returncode == 0, result.stderr
         else:
@@ -332,6 +376,7 @@ def test_interrupted_seed_preserves_completed_files(tmp_path):
             assert "nonempty wpa_supplicant.conf" in result.stderr
             (data / "dashboard.url").write_text("https://edited.invalid")
             (data / "wpa_supplicant.conf.new").write_text("partial")
+    assert (tmp_path / "unmounted").read_text().splitlines() == ["boot"] * 3
     assert (data / "dashboard.url").read_text() == "https://edited.invalid"
     assert (data / "wpa_supplicant.conf").read_text() == "network={}"
     assert not (data / "wpa_supplicant.conf.new").exists()

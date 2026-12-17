@@ -17,6 +17,7 @@ BOOTSTRAP_TRANSPORT="${ATOMIXOS_BOOTSTRAP_TRANSPORT:-network}"
 LAN_SETTINGS_FILE="$CONFIG_ROOT/lan-settings.json"
 APPLY_USERS_SCRIPT="${ATOMIXOS_APPLY_USERS_SCRIPT:-./scripts/apply-users.py}"
 
+# Keep LAN validation aligned with read_gateway_ip in os-verification.sh.
 read_bootstrap_host() {
 	local default_host
 	if [ -n "${ATOMIXOS_BOOTSTRAP_HOST:-}" ]; then
@@ -51,11 +52,12 @@ ensure_rauc_env() {
 	fi
 
 	log "Seeding missing persistent U-Boot environment for RAUC"
-	fw_setenv BOOT_ORDER "A B"
-	fw_setenv BOOT_A_LEFT 3
+	fw_setenv BOOT_ORDER "A B" || return 1
+	fw_setenv BOOT_A_LEFT 3 || return 1
 	fw_setenv BOOT_B_LEFT 3
 }
 
+# Keep the slot parser aligned with current_boot_slot in os-verification.sh.
 current_boot_slot() {
 	local arg
 	if [ -n "${ATOMIXOS_BOOT_SLOT:-}" ]; then
@@ -164,7 +166,7 @@ bootstrap_web_console() {
 		if has_valid_provisioning; then
 			return 0
 		fi
-		sleep 1
+		sleep 1 || return 1
 	done
 }
 
@@ -275,22 +277,22 @@ if has_valid_provisioning; then
 else
 	find_seed || exit 1
 	if [ -n "$SEED_PATH" ]; then
-		import_seed_config "$SEED_PATH"
+		import_seed_config "$SEED_PATH" || exit 1
 		IMPORTED_SEED=1
 	else
-		bootstrap_web_console
+		bootstrap_web_console || exit 1
 	fi
 fi
 
 # All sources must activate successfully before a seed promotion can be committed.
-if ! apply_managed_users; then
+apply_managed_users || {
 	log "ERROR: failed to apply managed users"
 	exit 1
-fi
+}
 sync_quadlet_units || exit 1
 require_healthy_apps || exit 1
 if [ "$IMPORTED_SEED" = 1 ]; then
-	ATOMIXOS_PROVISION_WORKER_ACTIVE=1 first-boot-provision complete-initial "$CONFIG_ROOT"
+	ATOMIXOS_PROVISION_WORKER_ACTIVE=1 first-boot-provision complete-initial "$CONFIG_ROOT" || exit 1
 fi
 
 if ! has_valid_provisioning; then
@@ -305,9 +307,9 @@ if [ "$RAUC_ENABLED" = "1" ]; then
 	fi
 
 	if [[ -n ${ATOMIXOS_FIRST_BOOT_VERIFY:-} ]]; then
-		"$ATOMIXOS_FIRST_BOOT_VERIFY" --no-commit
+		"$ATOMIXOS_FIRST_BOOT_VERIFY" --no-commit || exit 1
 	fi
-	ensure_rauc_env
+	ensure_rauc_env || exit 1
 
 	log "Marking current slot as good via RAUC: $BOOT_SLOT"
 	if ! rauc status mark-good "$BOOT_SLOT"; then
