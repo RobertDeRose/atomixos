@@ -13,7 +13,7 @@ builder. Use a trusted builder and keep these outputs out of public caches.
 
 | File                  | Installed as                                  | Source                                       |
 |-----------------------|-----------------------------------------------|----------------------------------------------|
-| `gsl3676-frame156.fw` | `lib/firmware/silead/gsl3676-frame156.fw`     | Extracted from the stock kernel (below)      |
+| `gsl3676-frame156.fw` | `lib/firmware/silead/gsl3676-frame156.fw`     | Verified matching-panel BSP table (optional) |
 | `rk915_fw.bin`        | `lib/firmware/rockchip/rk915_fw.bin`          | Stock `/vendor/etc/firmware/rk915_fw.bin`    |
 | `rk915_patch.bin`     | `lib/firmware/rockchip/rk915_patch.bin`       | Stock `/vendor/etc/firmware/rk915_patch.bin` |
 | `boot.img`            | build input only (`nix/chainload-dp105f.nix`) | Stock `boot` partition image                 |
@@ -26,38 +26,10 @@ The chain-load package reuses the `boot.img` resource image (the stock device tr
 needs) verbatim when wrapping the mainline U-Boot, and the same file is
 the restore image for the stock boot partition.
 
-## Extracting the GSL3676 touch firmware
+## GSL3676 touch firmware
 
-The mainline `silead` driver loads the touch controller's firmware and
-config as one file of `{u32 register, u32 value}` records. That data
-ships inside the stock kernel image: the stock `gslX680` driver keeps a
-table of `0x60`-byte entries
-
-```c
-struct {
-    char name[64];          // e.g. "Kingvina_FG1509_2_GSL3676_1920x1080"
-    const u32 *fw;          // register/value records
-    u32 fw_len;             // record count
-    const u32 *config;
-    u32 config_len;
-};
-```
-
-and the firmware file is the `fw` array verbatim. The
-framarchy project used exactly this method on the FRAME157: find the
-panel's name string in the decompressed kernel image, read the entry
-after it, and dump `fw_len * 8` bytes at the `fw` pointer (kernel
-virtual addresses map to image offsets via the image's link base, which
-the ARM64 header and the pointer values themselves pin down).
-
-For the FRAME156's stock kernel the name string and entry are present
-(`Kingvina_FG1509_2_GSL3676_1920x1080`, with plausible lengths of 4851
-firmware records and 512 config values), but the `fw` pointer does not
-lead directly to the record array as it does on the FRAME157 build —
-this unit's driver build stores the data behind a further indirection
-that has not been decoded yet. Until it is, `gsl3676-frame156.fw`
-cannot be produced from this unit's kernel by the documented method
-alone; the alternatives are decoding that indirection or taking the
-same panel's table from the Rockchip 4.4 BSP `gslX680` driver sources,
-which ship per-panel firmware tables for this controller family. Verify a blob from another
-unit or BSP against the actual panel before use.
+Use a firmware table verified for the FRAME156 panel (`Kingvina_FG1509_2_GSL3676_1920x1080`).
+The Silead driver expects a sequence of little-endian `u32` register and `u32` value pairs, eight bytes
+per record, without a header or the driver's separate configuration array. A panel name in the stock
+kernel does not identify the table location. Do not substitute a FRAME157 blob based on controller
+or resolution alone. Omit the file if you cannot verify the panel match.

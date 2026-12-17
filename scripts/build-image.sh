@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build a flashable disk image with optional raw Rockchip loaders.
 # Called from the Nix derivation — variables are substituted by Nix:
+#   @uboot@         — Rockchip loaders, empty for a chain-loaded board
 #   @bootPartition@ — path to the shared boot partition image
 #   @squashfs@     — path to squashfs image directory (contains rootfs.squashfs)
 #   @out@          — Nix output path

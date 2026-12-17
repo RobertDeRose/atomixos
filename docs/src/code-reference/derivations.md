@@ -1,9 +1,8 @@
 # Nix Derivations
 
-The derivations in `nix/` produce the build artifacts. `mkBoardPackages` in `flake.nix` calls each one with
-`pkgs.callPackage` once per entry in its `boards` table (`rock64`, `cm3`) and exposes the results as attributes of the
-board package (`.#rock64.image`, `.#cm3.rauc-bundle`, and so on); see [Flake Outputs](../reference/flake-outputs.md).
-The build templates they delegate to are described in [Scripts](scripts.md#build-scripts).
+For each `boards` entry, `mkBoardPackages` in `flake.nix` uses `pkgs.callPackage` to build
+the artifacts and exposes them as attributes such as `.#rock64.image` and `.#cm3.rauc-bundle`.
+See [Flake Outputs](../reference/flake-outputs.md) and the [build scripts](scripts.md#build-scripts).
 
 Every derivation that takes `nixosConfig` also takes `board`, which defaults to `nixosConfig.atomixos.board` and
 prefixes the derivation and artifact names.
@@ -16,7 +15,10 @@ flowchart LR
     BOOTSCRIPT["boot-script.nix"] --> BOOTSCR["boot.scr"]
     BOOTSCR --> BOOTPARTITION["boot-partition.nix"]
     BOOTPARTITION --> BOOTVFAT["boot.vfat"]
-    UBOOT["uboot.nix / uboot-cm3.nix"] --> IMAGE
+    UBOOT["uboot.nix / uboot-cm3.nix"] -->|gateways| IMAGE
+    FRAME["uboot-dp105f.nix"] --> CHAIN["chainload-dp105f.nix"]
+    STOCK["stock boot.img"] --> CHAIN
+    CHAIN --> BOOTIMG["frame156-chainload.img"]
 
     ROOTFS --> IMAGE["image.nix"]
     BOOTVFAT --> IMAGE
@@ -39,10 +41,10 @@ Builds a read-only squashfs image from the full NixOS system closure.
 { stdenv, squashfsTools, closureInfo, nixosConfig, maxSquashfsSize, board }:
 ```
 
-| Parameter         | Source                       | Description                                                 |
-|-------------------|------------------------------|-------------------------------------------------------------|
-| `nixosConfig`     | `boards.<board>.nixosConfig` | The board's evaluated NixOS configuration                   |
-| `maxSquashfsSize` | `flake.nix`                  | Rootfs slot size from `nix/partition-layout.nix` (1024 MiB) |
+| Parameter         | Source                               | Description                                                 |
+|-------------------|--------------------------------------|-------------------------------------------------------------|
+| `nixosConfig`     | `nixosConfigurations.<board>.config` | The board's evaluated NixOS configuration                   |
+| `maxSquashfsSize` | `flake.nix`                          | Rootfs slot size from `nix/partition-layout.nix` (1024 MiB) |
 
 Delegates to `scripts/build-squashfs.sh`:
 
@@ -60,7 +62,8 @@ Output: `$out/rootfs.squashfs`.
 Builds the vfat boot-slot filesystem once for both factory images and RAUC bundles.
 
 ```nix
-{ stdenvNoCC, dosfstools, mtools, nixosConfig, bootScript, partitionLayout, board }:
+{ lib, stdenvNoCC, dosfstools, dtc, loadLimits, ramdiskAddr, mtools,
+  nixosConfig, bootScript, partitionLayout, board }:
 ```
 
 The filesystem is `partitionLayout.boot.sizeMiB` (128 MiB), labeled `BOOT`, and contains:
@@ -75,6 +78,11 @@ The filesystem is `partitionLayout.boot.sizeMiB` (128 MiB), labeled `BOOT`, and 
 Before creating the filesystem it totals the payload and fails with a per-file size breakdown if the files plus a 4 MiB
 FAT reserve exceed the slot, instead of failing later with mtools' "Disk full". The build log reports the space left.
 
+When the board supplies `loadLimits`, `fdtget` reads the reserved range from the compiled Linux
+device tree. The kernel file and its aligned runtime extent must fit below that range. The initrd
+starts at the boot script's `ramdiskAddr` above the range and must fit within the board's RAM limit.
+See [DP105F boot addresses](../dp105f.md#boot-and-updates).
+
 Output: `$out/boot.vfat`.
 
 ## rauc-bundle.nix
@@ -86,20 +94,20 @@ Builds a signed RAUC bundle that holds the boot and rootfs images for one slot p
   squashfsImage, bootPartition, signingCert, signingKeyPath, board }:
 ```
 
-| Parameter            | Source                            | Description                        |
-|----------------------|-----------------------------------|------------------------------------|
-| `buildConfiguration` | `lib.effectiveBuildConfiguration` | Artifact suffix and audit sidecars |
-| `nixosConfig`        | `boards.<board>.nixosConfig`      | RAUC compatible and bundle version |
-| `squashfsImage`      | `.#<board>.squashfs`              | Squashfs derivation output         |
-| `bootPartition`      | `.#<board>.boot-partition`        | Shared boot-slot filesystem        |
-| `signingCert`        | `./certs/dev.signing.cert.pem`    | RAUC signing certificate           |
-| `signingKeyPath`     | `./certs/dev.signing.key.pem`     | RAUC signing private key           |
+| Parameter            | Source                               | Description                        |
+|----------------------|--------------------------------------|------------------------------------|
+| `buildConfiguration` | `lib.effectiveBuildConfiguration`    | Artifact suffix and audit sidecars |
+| `nixosConfig`        | `nixosConfigurations.<board>.config` | RAUC compatible and bundle version |
+| `squashfsImage`      | `.#<board>.squashfs`                 | Squashfs derivation output         |
+| `bootPartition`      | `.#<board>.boot-partition`           | Shared boot-slot filesystem        |
+| `signingCert`        | `./certs/dev.signing.cert.pem`       | RAUC signing certificate           |
+| `signingKeyPath`     | `./certs/dev.signing.key.pem`        | RAUC signing private key           |
 
 Delegates to `scripts/build-rauc-bundle.sh`:
 
 1. Copy the shared `boot.vfat` into the bundle directory.
 2. Copy `rootfs.squashfs` into the bundle directory.
-3. Write `manifest.raucm` with the board's `atomixos.rauc.compatible` (`rock64` or `radxa-cm3-io`).
+3. Write `manifest.raucm` with the board's `atomixos.rauc.compatible` (`rock64`, `radxa-cm3-io` or `pastigio-frame156`).
 4. Sign and package with `rauc bundle`.
 
 Output: `$out/<board>.raucb` (for example `rock64.raucb` or `cm3.raucb`; `<board>-dev.raucb` with a local override),
@@ -131,16 +139,16 @@ Compiles the U-Boot boot script from `scripts/boot.cmd`.
   rootfsPathA, rootfsPathB, kernelParams, bootargsBase, recoveryButtonPin, ramdiskAddr }:
 ```
 
-| Parameter                   | Source                                  | Description                                                              |
-|-----------------------------|-----------------------------------------|--------------------------------------------------------------------------|
-| `buildId`                   | `flake.nix`                             | First 32 characters of the squashfs store path name, echoed              |
-| `systemClosure`             | `system.build.toplevel`                 | Kernel `init=` target                                                    |
-| `dtbPath`                   | `hardware.deviceTree.name`              | DTB loaded from the boot slot                                            |
-| `rootfsPathA`/`rootfsPathB` | `atomixos.rauc.slots.rootfs0`/`rootfs1` | Kernel `atomixos.lowerdev` per slot                                      |
-| `kernelParams`              | `boot.kernelParams` minus `root=fstab`  | NixOS parameters, placed before `bootargsBase`                           |
-| `bootargsBase`              | `boards.<board>.bootScript`             | Console, earlycon, and log level                                         |
-| `recoveryButtonPin`         | `boards.<board>.bootScript`             | UMS hold-button GPIO (`100` on Rock64); empty disables it                |
-| `ramdiskAddr`               | `boards.<board>.bootScript`             | `ramdisk_addr_r` override (`0x08000000` on Rock64); empty keeps U-Boot's |
+| Parameter                   | Source                                  | Description                                                                                           |
+|-----------------------------|-----------------------------------------|-------------------------------------------------------------------------------------------------------|
+| `buildId`                   | `flake.nix`                             | First 32 characters of the squashfs store path name, echoed                                           |
+| `systemClosure`             | `system.build.toplevel`                 | Kernel `init=` target                                                                                 |
+| `dtbPath`                   | `hardware.deviceTree.name`              | DTB loaded from the boot slot                                                                         |
+| `rootfsPathA`/`rootfsPathB` | `atomixos.rauc.slots.rootfs0`/`rootfs1` | Kernel `atomixos.lowerdev` per slot                                                                   |
+| `kernelParams`              | `boot.kernelParams` minus `root=fstab`  | NixOS parameters, placed before `bootargsBase`                                                        |
+| `bootargsBase`              | `boards.<board>.bootScript`             | Console, earlycon, and log level                                                                      |
+| `recoveryButtonPin`         | `boards.<board>.bootScript`             | UMS hold-button GPIO (`100` on Rock64); empty disables it                                             |
+| `ramdiskAddr`               | `boards.<board>.bootScript`             | `ramdisk_addr_r` override (`0x08000000` on Rock64, `0x0a800000` on DP105F). CM3 uses U-Boot’s default |
 
 The values derived from `nixosConfig` are defaults; `flake.nix` passes only `nixosConfig`, `buildId`, and the board
 table values.
@@ -153,25 +161,25 @@ Output: `$out/boot.scr` and a copy of the substituted `$out/boot.cmd`.
 
 ## image.nix
 
-Assembles the flashable eMMC disk image.
+Assembles a gateway eMMC or DP105F microSD image.
 
 ```nix
 { stdenv, util-linux, uboot, buildConfiguration, board, nixosConfig,
   squashfsImage, bootPartition, partitionLayout }:
 ```
 
-| Parameter            | Source                            | Description                               |
-|----------------------|-----------------------------------|-------------------------------------------|
-| `uboot`              | `.#<board>.uboot`                 | Board U-Boot (`idbloader` + `u-boot.itb`) |
-| `buildConfiguration` | `lib.effectiveBuildConfiguration` | Artifact suffix and audit sidecars        |
-| `nixosConfig`        | `boards.<board>.nixosConfig`      | Provides the NixOS release series         |
-| `squashfsImage`      | `.#<board>.squashfs`              | Squashfs derivation output                |
-| `bootPartition`      | `.#<board>.boot-partition`        | Shared boot-slot filesystem               |
-| `partitionLayout`    | `nix/partition-layout.nix`        | Shared labels, GUIDs, offsets, and sizes  |
+| Parameter            | Source                               | Description                                                      |
+|----------------------|--------------------------------------|------------------------------------------------------------------|
+| `uboot`              | `.#<board>.uboot`                    | Gateway loaders, or `null` on DP105F to leave both offsets empty |
+| `buildConfiguration` | `lib.effectiveBuildConfiguration`    | Artifact suffix and audit sidecars                               |
+| `nixosConfig`        | `nixosConfigurations.<board>.config` | Provides the NixOS release series                                |
+| `squashfsImage`      | `.#<board>.squashfs`                 | Squashfs derivation output                                       |
+| `bootPartition`      | `.#<board>.boot-partition`           | Shared boot-slot filesystem                                      |
+| `partitionLayout`    | `nix/partition-layout.nix`           | Shared labels, GUIDs, offsets, and sizes                         |
 
 Delegates to `scripts/build-image.sh`. The image is 1170 MiB (U-Boot region, `boot-a`, `rootfs-a`, and 2 MiB of GPT
 tail slack); the partition offsets and sizes are listed in
-[Partition Layout](../specs/partition-layout.md#emmc-ab-layout). Initrd `systemd-repart` creates `boot-b`, `rootfs-b`,
+[Partition Layout](../specs/partition-layout.md#ab-layout). Initrd `systemd-repart` creates `boot-b`, `rootfs-b`,
 and `/data` on first boot.
 
 Output: `$out/atomixos-<board>-<series>.img`, named from the board and the pinned NixOS release series (for example
@@ -208,6 +216,32 @@ Radxa CM3 U-Boot, built from the nixpkgs `ubootRock3C` package with the `radxa-c
   watchdog clocks. Without it, the watchdog driver's clock enable fails, so the watchdog never probes and never starts.
 - Installs `idbloader.img` and `u-boot.itb`.
 
-Both boards add `nix/uboot-start-ums.nix`, a `PREBOOT` that runs before slot selection: when `START_UMS=1` (set from
-Linux by `boot_to_ums`), it clears the flag, saves the environment, and exposes the eMMC as USB mass storage. Recovery
-therefore still works when the selected slot's `boot.scr` is unreadable.
+## uboot-mmc.nix
+
+CM3 and DP105F share the RAUC boot method, reset on boot failure, watchdog settings and redundant
+32 KiB environment copies at `0x3F8000` and `0x3F0000`. `fwEnvConfig` renders the same layout for
+Linux tools. U-Boot selects MMC 0 (CM3 eMMC) or MMC 1 (DP105F microSD).
+
+All boards use `uboot-start-ums.nix` with the selected MMC index. Before slot selection, `PREBOOT`
+clears and saves `START_UMS=1` requests from `boot_to_ums`, then exposes only that disk over USB.
+This works even if the selected `boot.scr` cannot be read.
+
+## uboot-dp105f.nix
+
+Builds position-independent `u-boot.bin` with the PX30 defconfig, an embedded device tree and an
+arm64 Image header. Stock firmware initializes DRAM, clocks and power. The chain-loaded U-Boot
+leaves those power rails alone, disables eMMC, requests a 20-second watchdog and boots microSD.
+
+## chainload-dp105f.nix
+
+The standalone `dp105f.chainload` output uses [build-chainload-img.py](scripts.md#build-chainload-imgpy)
+to wrap `u-boot.bin` with the original Rockchip resources from `boot.img`. Install
+`frame156-chainload.img` only in the stock eMMC `boot` partition. Neither the SD image nor RAUC
+bundles include this wrapper.
+
+## dp105f-firmware.nix
+
+`dp105f-input.nix` selects individual local inputs supplied by the [frame build tasks](../dp105f.md#build-the-two-images).
+The firmware derivation installs both required RK915 files under `lib/firmware/rockchip/` and the
+optional GSL3676 file under `lib/firmware/silead/`. `rk915.nix` builds the SDIO driver against
+the selected kernel. `dtb-dp105f.nix` supplies the Linux device tree separately from U-Boot's tree.

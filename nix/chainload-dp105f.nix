@@ -9,7 +9,7 @@
 # owner's firmware backup, staged at firmware/dp105f/boot.img (not in
 # git; see firmware/dp105f/README.md).
 {
-  stdenv,
+  runCommand,
   python3,
   uboot,
   stockBootImage,
@@ -17,19 +17,8 @@
 if stockBootImage == null then
   throw "Place the stock boot.img in firmware/dp105f and run mise run build:chainload."
 else
-  stdenv.mkDerivation {
-    name = "dp105f-chainload";
-    dontUnpack = true;
-    dontConfigure = true;
-    dontBuild = true;
-
-    nativeBuildInputs = [ python3 ];
-
-    installPhase = ''
-      runHook preInstall
-      mkdir -p $out
-      python3 ${./build-chainload-img.py} \
-        ${uboot}/u-boot.bin ${stockBootImage} $out/frame156-chainload.img
-      runHook postInstall
-    '';
-  }
+  runCommand "dp105f-chainload" { nativeBuildInputs = [ python3 ]; } ''
+    mkdir -p $out
+    python3 ${./build-chainload-img.py} \
+      ${uboot}/u-boot.bin ${stockBootImage} $out/frame156-chainload.img
+  ''

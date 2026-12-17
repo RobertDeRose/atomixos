@@ -1,3 +1,4 @@
+# Assemble the factory GPT, boot A, root A and optional Rockchip loaders.
 # GPT and slot A are shared. A null U-Boot leaves raw loader offsets unused
 # for boards that start from firmware on a different device.
 {

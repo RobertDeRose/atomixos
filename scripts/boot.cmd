@@ -117,8 +117,7 @@ echo "Recovery boot selection: dev=${devnum} boot=${distro_bootpart} root=${dist
 
 setenv bootargs_base "@bootargsBase@"
 
-# Rock64 avoids the relocated kernel and DP105F avoids reserved firmware RAM.
-# CM3 keeps the RK3568 default.
+# The board definition overrides ramdisk_addr_r when the default overlaps reserved memory.
 if test -n "@ramdiskAddr@"; then
   setenv ramdisk_addr_r @ramdiskAddr@
 fi

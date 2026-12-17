@@ -87,11 +87,31 @@
           nixpkgs.overlays = [ embeddedOverlay ];
         };
 
+      mkSystem =
+        extraModules:
+        nixpkgs.lib.nixosSystem {
+          inherit system;
+          modules = [
+            overlayModule
+            ./modules/base.nix
+            ./modules/build-configuration.nix
+          ]
+          ++ extraModules;
+          specialArgs = {
+            inherit
+              self
+              developmentMode
+              effectiveBuildConfig
+              nixstasis
+              ;
+          };
+        };
+
       # Per-board inputs to the artifact chain. Everything else (DTB path, RAUC
       # slots and compatible, system closure) comes from the board's NixOS config.
       boards = {
         rock64 = {
-          nixosConfig = self.nixosConfigurations.rock64.config;
+          modules = [ ./modules/hardware-rock64.nix ];
           uboot = pkgs.callPackage ./nix/uboot.nix { };
           bootScript = {
             bootargsBase = "console=ttyS2,1500000 earlycon=uart8250,mmio32,0xff130000 loglevel=7 rootwait";
@@ -102,7 +122,7 @@
         };
         # Radxa CM3 on its IO board (RK3566; different U-Boot/firmware/DTB).
         cm3 = {
-          nixosConfig = self.nixosConfigurations.cm3.config;
+          modules = [ ./modules/hardware-cm3.nix ];
           uboot = pkgs.callPackage ./nix/uboot-cm3.nix { };
           bootScript = {
             bootargsBase = "console=ttyS2,1500000 earlycon=uart8250,mmio32,0xfe660000 loglevel=7 rootwait";
@@ -112,13 +132,27 @@
         };
         # Stock firmware chain-loads U-Boot separately from the SD image.
         dp105f = {
-          nixosConfig = self.nixosConfigurations.dp105f.config;
+          modules = [
+            ./modules/hardware-dp105f.nix
+            ./modules/kiosk-dp105f.nix
+          ];
           uboot = pkgs.callPackage ./nix/uboot-dp105f.nix { };
+          extraPackages = uboot: {
+            chainload = pkgs.callPackage ./nix/chainload-dp105f.nix {
+              inherit uboot;
+              stockBootImage = import ./nix/dp105f-input.nix "boot.img";
+            };
+          };
           installBootloader = false;
+          loadLimits = {
+            kernelAddr = "0x02080000";
+            reservedNode = "/reserved-memory/memory@8400000";
+            ramLimit = "0x10000000";
+          };
           bootScript = {
             bootargsBase = "console=ttyS2,1500000 earlycon=uart8250,mmio32,0xff160000 loglevel=7 rootwait";
             recoveryButtonPin = ""; # the frame's buttons are PMIC/ADC keys, not a boot-script GPIO
-            # Load above the stock firmware reservation, which ends at 0x0a200000.
+            # Load above the stock firmware reservation in the Linux DTB.
             ramdiskAddr = "0x0a800000";
           };
         };
@@ -130,12 +164,15 @@
       mkBoardPackages =
         board:
         {
-          nixosConfig,
           uboot,
+          extraPackages ? (_: { }),
+          loadLimits ? null,
           bootScript,
           installBootloader ? true,
+          ...
         }:
         let
+          nixosConfig = self.nixosConfigurations.${board}.config;
           # U-Boot env tools from the same source/version as the bootloader, to
           # avoid env format mismatches.
           ubootEnvTools = mkUbootEnvTools uboot;
@@ -152,7 +189,8 @@
           );
           # Shared boot-slot filesystem consumed by factory and update artifacts.
           bootPartition = pkgs.callPackage ./nix/boot-partition.nix {
-            inherit nixosConfig partitionLayout;
+            inherit nixosConfig partitionLayout loadLimits;
+            ramdiskAddr = bootScript.ramdiskAddr;
             bootScript = bootScriptPackage;
           };
           artifacts = {
@@ -185,7 +223,7 @@
             "boot-partition"
           ];
         in
-        pkgs.linkFarm "atomixos-${board}" shipped // artifacts;
+        pkgs.linkFarm "atomixos-${board}" shipped // artifacts // extraPackages uboot;
 
       # Maximum squashfs image size (1 GB)
       # NixOS + Podman + systemd baseline is ~450-500 MB compressed.
@@ -241,116 +279,16 @@
 
       # ── NixOS system configurations ────────────────────────────────────────
 
-      nixosConfigurations.rock64 = nixpkgs.lib.nixosSystem {
-        inherit system;
-        modules = [
-          overlayModule
-          ./modules/base.nix
-          ./modules/build-configuration.nix
-          ./modules/hardware-rock64.nix
-        ];
-        specialArgs = {
-          inherit
-            self
-            developmentMode
-            effectiveBuildConfig
-            nixstasis
-            ;
-        };
-      };
-
-      nixosConfigurations.dp105f = nixpkgs.lib.nixosSystem {
-        inherit system;
-        modules = [
-          overlayModule
-          ./modules/base.nix
-          ./modules/build-configuration.nix
-          ./modules/hardware-dp105f.nix
-          ./modules/kiosk-dp105f.nix
-        ];
-        specialArgs = {
-          inherit
-            self
-            developmentMode
-            effectiveBuildConfig
-            nixstasis
-            ;
-        };
-      };
-
-      nixosConfigurations.cm3 = nixpkgs.lib.nixosSystem {
-        inherit system;
-        modules = [
-          overlayModule
-          ./modules/base.nix
-          ./modules/build-configuration.nix
-          ./modules/hardware-cm3.nix
-        ];
-        specialArgs = {
-          inherit
-            self
-            developmentMode
-            effectiveBuildConfig
-            nixstasis
-            ;
-        };
-      };
-
-      nixosConfigurations.rock64-qemu = nixpkgs.lib.nixosSystem {
-        inherit system;
-        modules = [
-          overlayModule
-          ./modules/base.nix
-          ./modules/build-configuration.nix
-          ./modules/hardware-qemu.nix
-        ];
-        specialArgs = {
-          inherit
-            self
-            developmentMode
-            effectiveBuildConfig
-            nixstasis
-            ;
-        };
-      };
-
-      nixosConfigurations.bundle-test-vm = nixpkgs.lib.nixosSystem {
-        inherit system;
-        modules = [
+      nixosConfigurations = builtins.mapAttrs (_: board: mkSystem board.modules) boards // {
+        rock64-qemu = mkSystem [ ./modules/hardware-qemu.nix ];
+        bundle-test-vm = mkSystem [
           "${nixpkgs}/nixos/modules/virtualisation/qemu-vm.nix"
-          overlayModule
-          ./modules/base.nix
-          ./modules/build-configuration.nix
           ./modules/hardware-qemu.nix
           bundleTestVmModule
         ];
-        specialArgs = {
-          inherit
-            self
-            developmentMode
-            effectiveBuildConfig
-            nixstasis
-            ;
-        };
       };
 
-      # ── Package outputs ────────────────────────────────────────────────────
-
-      # One package per board (rock64, cm3, dp105f); see mkBoardPackages.
-      packages.${system} =
-        let
-          boardPackages = builtins.mapAttrs mkBoardPackages boards;
-        in
-        boardPackages
-        // {
-          # Only this separate output needs the owner's stock boot partition.
-          dp105f = boardPackages.dp105f // {
-            chainload = pkgs.callPackage ./nix/chainload-dp105f.nix {
-              uboot = boardPackages.dp105f.uboot;
-              stockBootImage = import ./nix/dp105f-input.nix "boot.img";
-            };
-          };
-        };
+      packages.${system} = builtins.mapAttrs mkBoardPackages boards;
 
       # Expose aarch64-linux packages on aarch64-darwin so `nix build .#cm3`
       # works from macOS. Nix delegates the actual build to the linux-builder

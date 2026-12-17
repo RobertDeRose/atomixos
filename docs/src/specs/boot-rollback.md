@@ -102,6 +102,7 @@ with and does not depend on features added to U-Boot later.
 On Rock64, the U-Boot environment lives in SPI flash, exposed to Linux as `/dev/mtd0`, at offset `0x140000` with size
 `0x2000`, with no copy on eMMC. On the Radxa CM3, which may have no SPI NOR, it is stored as two redundant 32 KiB copies
 in the reserved eMMC gap before the first partition, at `0x3F8000` (primary) and `0x3F0000` (redundant).
+The DP105F uses the same layout on microSD. Reflashing the whole card resets both copies.
 
 #### Scenario: Userspace tools address the Rock64 SPI environment
 
@@ -116,3 +117,10 @@ in the reserved eMMC gap before the first partition, at `0x3F8000` (primary) and
 - Then its first line is `/dev/mmcblk0 0x3F8000 0x8000`
 - And its second line is `/dev/mmcblk0 0x3F0000 0x8000`
 - And U-Boot is built with `CONFIG_ENV_REDUNDANT` and the same offsets
+
+#### Scenario: Userspace tools address the DP105F microSD environment
+
+- Given the frame boots from U-Boot MMC 1
+- When Linux reads `/etc/fw_env.config`
+- Then it finds `/dev/mmcblk0 0x3F8000 0x8000` followed by `/dev/mmcblk0 0x3F0000 0x8000`
+- And saving a boot counter leaves stock eMMC untouched

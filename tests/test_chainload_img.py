@@ -1,16 +1,13 @@
 """Exercise the DP105F chain-load builder with synthetic Android v0 images."""
 
-# ruff: noqa: PT009, PT027  # Use stdlib unittest under both normal and optimized Python.
 import gzip
 import hashlib
-import runpy
 import struct
+import subprocess
 import sys
-import tempfile
-import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+
+import pytest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "nix" / "build-chainload-img.py"
@@ -19,86 +16,118 @@ RESOURCE = b"RSCE\x00stock device tree and logos"
 
 
 def stock_image(page=2048):
-    """Returns a v0 image with unaligned payloads and nonzero padding."""
+    """Returns a v0 image with unaligned payloads and nonzero padding.
+
+    Args:
+        page: Stock boot image page size in bytes.
+
+    Returns:
+        Header, padded payloads and a recognizable second stage.
+    """
+    # Magic, size/address pairs, tags address, page size, version and OS version.
     header = struct.pack("<8s10I", b"ANDROID!", page + 1, 1, 3, 2, len(RESOURCE), 3, 4, page, 0, 5)
     return header.ljust(1632, b"x").ljust(4 * page, b"!") + RESOURCE + b"unrelated"
 
 
-class ChainloadTest(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.kernel, self.stock, self.output = (Path(tmp.name) / name for name in ("u-boot.bin", "boot.img", "out"))
-        self.kernel.write_bytes(KERNEL)
-        self.stock.write_bytes(stock_image())
+def build(tmp_path, *, stock=None, kernel=KERNEL, error=None):
+    """Runs the builder on synthetic inputs and checks rejected output.
 
-    def build(self):
-        """Runs the builder with the test interpreter's optimization setting."""
-        argv = [str(path) for path in (SCRIPT, self.kernel, self.stock, self.output)]
-        with patch.object(sys, "argv", argv), redirect_stdout(None):
-            runpy.run_path(str(SCRIPT), run_name="__main__")
-        return self.output.read_bytes()
+    Args:
+        tmp_path: Test directory.
+        stock: Android boot image or None for the default fixture.
+        kernel: Raw U-Boot bytes.
+        error: Expected diagnostic for invalid input.
 
-    def check_rejected(self, error):
-        with self.assertRaisesRegex(SystemExit, error):
-            self.build()
-        self.assertFalse(self.output.exists())
-
-    def test_v0_layout_and_reproducibility(self):
-        for page in (2048, 4096, 8192, 16384):
-            with self.subTest(page=page):
-                stock = stock_image(page)
-                self.stock.write_bytes(stock)
-                image = self.build()
-                self.assertEqual(image, self.build())
-                (size,) = struct.unpack_from("<I", image, 16)
-                ramdisk = image[2 * page : 2 * page + size]
-                self.assertIn(b"TRAILER!!!\0", gzip.decompress(ramdisk))
-                parts = (KERNEL, ramdisk, RESOURCE)
-                digest = hashlib.sha1(usedforsecurity=False)
-                for part in parts:
-                    digest.update(part + struct.pack("<I", len(part)))
-                header = bytearray(stock[:1632])
-                struct.pack_into("<I", header, 8, len(KERNEL))
-                struct.pack_into("<I", header, 16, size)
-                header[576:608] = digest.digest() + bytes(12)
-                self.assertEqual(image, b"".join(part.ljust(page, b"\0") for part in (header, *parts)))
-
-    def test_invalid_stock(self):
-        stock = stock_image()
-        for offset, value, error in (
-            (0, b"bad!", "magic"),
-            (8, 0, "kernel"),
-            (8, 0xFFFFFFFF, "payloads"),
-            (16, 0xFFFFFFFF, "payloads"),
-            (24, 0, "resource"),
-            (24, 0xFFFFFFFF, "payloads"),
-            (36, 0, "page size"),
-            (36, 512, "page size"),
-            (36, 3072, "page size"),
-            (40, 1, "v0"),
-            (8192, b"bad!", "resource"),
-        ):
-            with self.subTest(offset=offset, value=value):
-                data = bytearray(stock)
-                data[offset : offset + 4] = value if isinstance(value, bytes) else struct.pack("<I", value)
-                self.stock.write_bytes(data)
-                self.check_rejected(error)
-        self.stock.write_bytes(stock[:1631])
-        self.check_rejected("header")
-        self.stock.write_bytes(stock[:8196])
-        self.check_rejected("payloads")
-
-    def test_invalid_uboot(self):
-        for kernel in (KERNEL[:60], bytes(64)):
-            self.kernel.write_bytes(kernel)
-            self.check_rejected("arm64")
-
-    def test_partition_overflow(self):
-        with self.kernel.open("r+b") as kernel:
-            kernel.truncate(38 * 1024 * 1024 - 3 * 2048 + 1)
-        self.check_rejected("partition")
+    Returns:
+        The output bytes on success or None on an expected rejection.
+    """
+    raw, boot, out = (tmp_path / name for name in ("u-boot.bin", "boot.img", "out"))
+    raw.write_bytes(kernel)
+    boot.write_bytes(stock if stock is not None else stock_image())
+    result = subprocess.run([sys.executable, SCRIPT, raw, boot, out], text=True, capture_output=True, check=False)
+    assert raw.read_bytes() == kernel
+    if error:
+        assert result.returncode != 0
+        assert error in result.stderr
+        assert not out.exists()
+        return None
+    assert result.returncode == 0, result.stderr
+    return out.read_bytes()
 
 
-if __name__ == "__main__":
-    unittest.main()
+@pytest.mark.parametrize("page", [2048, 4096, 8192, 16384])
+def test_v0_layout_and_reproducibility(tmp_path, page):
+    """Verifies alignment, inherited fields and the digest of the patched payloads."""
+    stock = stock_image(page)
+    image = build(tmp_path, stock=stock)
+    assert image == build(tmp_path, stock=stock)
+    (size,) = struct.unpack_from("<I", image, 16)
+    ramdisk = image[2 * page : 2 * page + size]
+    assert b"TRAILER!!!\0" in gzip.decompress(ramdisk)
+    kernel = bytearray(KERNEL)
+    struct.pack_into("<Q", kernel, 16, 4096)
+    parts = (kernel, ramdisk, RESOURCE)
+    digest = hashlib.sha1(usedforsecurity=False)
+    for part in parts:
+        digest.update(part + struct.pack("<I", len(part)))
+    header = bytearray(stock[:1632])
+    struct.pack_into("<I", header, 8, len(kernel))
+    struct.pack_into("<I", header, 16, size)
+    header[576:608] = digest.digest() + bytes(12)
+    assert image == b"".join(part.ljust(page, b"\0") for part in (header, *parts))
+
+
+@pytest.mark.parametrize(("declared", "expected"), [(64, 8192), (10000, 12288)])
+def test_image_size_includes_relocations_and_bss(tmp_path, declared, expected):
+    """Both file-backed relocations and larger runtime requirements are preserved."""
+    raw = bytearray(KERNEL + bytes(4096))
+    struct.pack_into("<Q", raw, 16, declared)
+    image = build(tmp_path, kernel=raw)
+    assert struct.unpack_from("<Q", image, 2048 + 16) == (expected,)
+
+
+@pytest.mark.parametrize(
+    ("offset", "value", "error"),
+    [
+        (0, b"bad!", "magic"),
+        (8, 0, "kernel"),
+        (8, 0xFFFFFFFF, "payloads"),
+        (16, 0xFFFFFFFF, "payloads"),
+        (24, 0, "resource"),
+        (24, 0xFFFFFFFF, "payloads"),
+        (36, 0, "page size"),
+        (36, 512, "page size"),
+        (36, 3072, "page size"),
+        (40, 1, "v0"),
+        (4 * 2048, b"bad!", "resource"),  # Header, two kernel pages and one ramdisk page.
+    ],
+)
+def test_invalid_stock(tmp_path, offset, value, error):
+    """Rejects malformed Android headers and invalid resource data."""
+    data = bytearray(stock_image())
+    data[offset : offset + 4] = value if isinstance(value, bytes) else struct.pack("<I", value)
+    build(tmp_path, stock=data, error=error)
+
+
+@pytest.mark.parametrize(("length", "error"), [(1631, "header"), (8196, "payloads")])
+def test_truncated_stock(tmp_path, length, error):
+    """Rejects short headers and truncated resource data."""
+    build(tmp_path, stock=stock_image()[:length], error=error)
+
+
+@pytest.mark.parametrize("kernel", [KERNEL[:60], bytes(64)])
+def test_invalid_uboot(tmp_path, kernel):
+    """Requires a complete arm64 Image header."""
+    build(tmp_path, kernel=kernel, error="arm64")
+
+
+def test_image_size_overflow(tmp_path):
+    """Rejects alignment overflow in the arm64 header."""
+    raw = bytearray(KERNEL)
+    struct.pack_into("<Q", raw, 16, 2**64 - 1)
+    build(tmp_path, kernel=raw, error="64-bit")
+
+
+def test_partition_overflow(tmp_path):
+    """Rejects an image one byte beyond the space available for its kernel."""
+    build(tmp_path, kernel=KERNEL.ljust(38 * 1024 * 1024 - 3 * 2048 + 1, b"\0"), error="partition")

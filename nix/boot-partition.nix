@@ -4,6 +4,9 @@
   lib,
   stdenvNoCC,
   dosfstools,
+  dtc,
+  loadLimits ? null,
+  ramdiskAddr ? "",
   mtools,
   nixosConfig,
   bootScript,
@@ -24,7 +27,8 @@ stdenvNoCC.mkDerivation {
   nativeBuildInputs = [
     dosfstools
     mtools
-  ];
+  ]
+  ++ lib.optional (loadLimits != null) dtc;
 
   dontUnpack = true;
   dontConfigure = true;
@@ -47,21 +51,27 @@ stdenvNoCC.mkDerivation {
       exit 1
     fi
 
-    ${lib.optionalString (board == "dp105f") ''
-      # PX30 loads Image at 0x02080000. Allow for booti moving it up to
-      # the next 2 MiB boundary and for BSS in the arm64 Image header.
+    ${lib.optionalString (loadLimits != null) ''
+      # The DTB owns the reserved range. Read its two-cell address and size.
+      reg=$(fdtget -t x ${deviceTree}/${dtbPath} ${loadLimits.reservedNode} reg)
+      read -r addrHi addrLo sizeHi sizeLo extra <<< "$reg"
+      [[ $addrHi == 0 && $sizeHi == 0 && -n $addrLo && -n $sizeLo && -z $extra ]]
+      reservedStart=$((16#$addrLo))
+      reservedEnd=$((reservedStart + 16#$sizeLo))
+      # booti may align the kernel up to the next 2 MiB boundary. Include BSS.
+      kernelAddr=${loadLimits.kernelAddr}
+      alignedAddr=$(((kernelAddr + 0x1fffff) & ~0x1fffff))
       kernelBytes=$(stat -L -c %s ${kernel}/Image)
       runtimeBytes=$(od -An -tu8 -j16 -N8 ${kernel}/Image)
-      if (( runtimeBytes <= 0 || 0x02080000 + kernelBytes > 0x08400000 ||
-            0x02200000 + runtimeBytes > 0x08400000 )); then
-        echo "DP105F kernel has an invalid size or overlaps reserved firmware RAM" >&2
+      if (( runtimeBytes <= 0 || kernelBytes > reservedStart - kernelAddr ||
+            runtimeBytes > reservedStart - alignedAddr )); then
+        echo "${board} kernel has an invalid size or overlaps reserved firmware RAM" >&2
         exit 1
       fi
-      # Place the entire initrd above secure RAM and within the first 256 MiB.
-      initrdAddr=${bootScript.ramdiskAddr}
+      initrdAddr=${ramdiskAddr}
       initrdBytes=$(stat -L -c %s ${initrd}/initrd)
-      if (( initrdAddr < 0x0a200000 || initrdAddr + initrdBytes > 0x10000000 )); then
-        echo "DP105F initrd exceeds its load range" >&2
+      if (( initrdAddr < reservedEnd || initrdAddr + initrdBytes > ${loadLimits.ramLimit} )); then
+        echo "${board} initrd exceeds its load range" >&2
         exit 1
       fi
     ''}
