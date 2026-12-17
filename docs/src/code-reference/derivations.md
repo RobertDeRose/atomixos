@@ -186,45 +186,39 @@ Output: `$out/atomixos-<board>-<series>.img`, named from the board and the pinne
 `atomixos-cm3-26.05.img`, or `atomixos-cm3-26.05-dev.img` with a local override), plus `build.toml` and
 `build-metadata.json`.
 
+## uboot-common.nix
+
+All boards share the RAUC boot method, FAT writes, environment saves and USB mass-storage
+recovery. EFI boot is disabled. RAUC uses partitions `1,2` and `3,4` in order `A B`, gives each
+slot three attempts and resets the counters when all slots are exhausted.
+
+`uboot-start-ums.nix` uses the selected MMC index. Before slot selection, `PREBOOT` clears and saves
+`START_UMS=1` requests from `boot_to_ums`, then exposes only that disk over USB. Recovery works even
+if the selected `boot.scr` cannot be read.
+
 ## uboot.nix
 
-Rock64 U-Boot, built from the nixpkgs `ubootRock64` package with these changes:
+Rock64 builds on `ubootRock64` and stores its environment in SPI flash at offset `0x140000`
+(size `0x2000`, sector `0x1000`). Its `bootflow scan; reset` command resets the board if the slot
+fails to boot. The OTG controller uses peripheral mode for button-triggered eMMC recovery.
 
-- The environment lives on SPI flash (`CONFIG_ENV_IS_IN_SPI_FLASH`, offset `0x140000`, size `0x2000`, sector
-  `0x1000`) instead of eMMC.
-- The RAUC bootmeth selects slots: partitions `1,2` and `3,4`, default order `A B`, 3 tries per slot, and all tries
-  reset when every slot reaches zero.
-- `bootcmd` is `bootflow scan; reset`, so a slot that fails to boot resets and the decremented try counter falls back
-  to the other slot instead of stopping at the prompt.
-- USB mass storage over the OTG port (`ums`) is enabled for button-triggered eMMC recovery, and the OTG controller is
-  patched to peripheral mode.
-- EFI boot is disabled.
+## uboot-mmc.nix
+
+CM3 and DP105F extend the [common settings](#uboot-commonnix) with a single-disk RAUC scan,
+reset on boot failure, a DesignWare watchdog and redundant 32 KiB environment copies at
+`0x3F8000` and `0x3F0000`. `fwEnvConfig` renders the same layout for Linux tools. U-Boot
+selects MMC 0 (CM3 eMMC) or MMC 1 (DP105F microSD).
 
 ## uboot-cm3.nix
 
-Radxa CM3 U-Boot, built from the nixpkgs `ubootRock3C` package with the `radxa-cm3-io-rk3566_defconfig` defconfig:
+Radxa CM3 uses `ubootRock3C` with `radxa-cm3-io-rk3566_defconfig` and the
+[MMC boot settings](#uboot-mmcnix).
 
-- The environment lives in the eMMC boot gap with a redundant copy (`CONFIG_ENV_OFFSET=0x3F8000`,
-  `CONFIG_ENV_OFFSET_REDUND=0x3F0000`, size `0x8000`), matching `fw_env.config` in `hardware-cm3.nix`. The SPI NOR is
-  optional on the CM3, so it is not used.
-- The RAUC bootmeth selects slots, and `boot_targets` scans only `mmc0` (the eMMC), so the SD slot never boots first.
-- `bootcmd` resets when the selected slot fails to load or boot, so the decremented try counter falls back to the other
-  slot instead of stopping at the prompt.
 - U-Boot proper starts the RK3566 DesignWare watchdog with a 44-second request and feeds it whenever U-Boot runs; SPL
   does not start it. `CMD_WDT` adds the `wdt` command at the prompt.
 - `nix/patches/uboot-rk3568-wdt-clk-enable.patch` gives the RK3568 clock driver an enable operation for the two
   watchdog clocks. Without it, the watchdog driver's clock enable fails, so the watchdog never probes and never starts.
 - Installs `idbloader.img` and `u-boot.itb`.
-
-## uboot-mmc.nix
-
-CM3 and DP105F share the RAUC boot method, reset on boot failure, watchdog settings and redundant
-32 KiB environment copies at `0x3F8000` and `0x3F0000`. `fwEnvConfig` renders the same layout for
-Linux tools. U-Boot selects MMC 0 (CM3 eMMC) or MMC 1 (DP105F microSD).
-
-All boards use `uboot-start-ums.nix` with the selected MMC index. Before slot selection, `PREBOOT`
-clears and saves `START_UMS=1` requests from `boot_to_ums`, then exposes only that disk over USB.
-This works even if the selected `boot.scr` cannot be read.
 
 ## uboot-dp105f.nix
 

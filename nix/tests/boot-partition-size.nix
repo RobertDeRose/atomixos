@@ -32,8 +32,8 @@ let
   fits = bootPartition 16;
   # Encode a little-endian runtime size of 112 MiB at offset 16. The file
   # itself still fits on FAT, but would extend into the firmware reservation.
-  frame =
-    kernel: ramdiskAddr:
+  frameWithReg =
+    reg: kernel: ramdiskAddr:
     pkgs.callPackage ../boot-partition.nix {
       inherit ramdiskAddr;
       loadLimits = {
@@ -49,7 +49,7 @@ let
             ${pkgs.dtc}/bin/dtc -I dts -O dtb -o "$out/rockchip/test.dtb" <<'DTS'
             /dts-v1/;
             / { reserved-memory { #address-cells = <2>; #size-cells = <2>;
-              memory@8000000 { reg = <0 0x08000000 0 0x02000000>; };
+              memory@8000000 { reg = <${reg}>; };
             }; };
             DTS
           '';
@@ -64,6 +64,10 @@ let
       truncate -s 3M "$out/Image"
       printf "\${byte}" | dd of="$out/Image" bs=1 seek=19 conv=notrunc
     '';
+  frame = frameWithReg "0 0x08000000 0 0x02000000";
+  badReg = pkgs.testers.testBuildFailure (
+    frameWithReg "0x08000000 0x02000000" (image "001") "0x0a800000"
+  );
   validFrame = frame (image "001") "0x0a800000";
   reservedOverlap = pkgs.testers.testBuildFailure (frame (image "001") "0x09000000");
   kernelOverlap = pkgs.testers.testBuildFailure (frame (image "007") "0x0a800000");
@@ -72,6 +76,7 @@ in
 pkgs.runCommand "boot-partition-size-check" { } ''
   grep -F 'boot partition overflow: payload 5 MiB + 4 MiB FAT reserve exceeds the 8 MiB boot slot' ${overflow}/testBuildFailure.log
   grep -F 'grow boot.sizeMiB in nix/partition-layout.nix' ${overflow}/testBuildFailure.log
+  grep -F 'unexpected reg for /reserved-memory/memory@8000000' ${badReg}/testBuildFailure.log
   grep -F 'overlaps reserved firmware RAM' ${kernelOverlap}/testBuildFailure.log
   grep -F 'initrd exceeds its load range' ${initrdOverlap}/testBuildFailure.log
   grep -F 'initrd exceeds its load range' ${reservedOverlap}/testBuildFailure.log

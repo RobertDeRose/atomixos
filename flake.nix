@@ -143,7 +143,7 @@
               stockBootImage = import ./nix/dp105f-input.nix "boot.img";
             };
           };
-          installBootloader = false;
+          imageBootloader = null;
           loadLimits = {
             kernelAddr = "0x02080000";
             reservedNode = "/reserved-memory/memory@8400000";
@@ -168,7 +168,7 @@
           extraPackages ? (_: { }),
           loadLimits ? null,
           bootScript,
-          installBootloader ? true,
+          imageBootloader ? uboot,
           ...
         }:
         let
@@ -210,7 +210,7 @@
             };
             image = pkgs.callPackage ./nix/image.nix {
               inherit nixosConfig bootPartition partitionLayout;
-              uboot = if installBootloader then uboot else null;
+              uboot = imageBootloader;
               buildConfiguration = effectiveBuildConfig;
               squashfsImage = squashfs;
             };

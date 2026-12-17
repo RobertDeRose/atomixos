@@ -41,8 +41,9 @@ The module then sets the board-specific parts:
 | WAN port           | `atomixos.network.wanLinkMatch`, usually the onboard NIC's platform `Path`                        |
 | Watchdog           | a udev rule that links the SoC watchdog to `/dev/watchdog-internal`                               |
 
-Select `atomixos.role` (`gateway` by default). For a kiosk, supply `atomixos.verification.services`
-in the role module and test confirmation without a LAN adapter. Verify removable media
+Select `atomixos.role` (`gateway` by default). Declare required units in the modules that own them
+using [verification options](../code-reference/modules.md#os-verificationnix). Enable `onFirstBoot`
+for kiosks and test confirmation without a LAN adapter. Verify removable media
 by controller and card type before repartitioning. Keep the environment outside both update slots and
 ensure PREBOOT and the boot script expose the same AtomixOS disk.
 
@@ -59,7 +60,7 @@ Add `nix/uboot-<board>.nix`. The U-Boot build must keep the features the update 
 - the RAUC A/B boot method and a persistent environment, in the place `fw_env.config` names;
 - `bootcmd` ending in `reset`, so a failed load counts as a failed boot attempt;
 - USB mass storage (`CONFIG_CMD_USB_MASS_STORAGE`) and its USB gadget driver, for `START_UMS` recovery;
-- `import ./uboot-start-ums.nix { mmc = 0; }` with the U-Boot MMC index of the system disk.
+- `import ./uboot-common.nix { mmc = 0; }` with the U-Boot MMC index of the system disk.
 
 For a redundant MMC environment, use `nix/uboot-mmc.nix` for both U-Boot settings (including
 `PREBOOT`) and Linux `fw_env.config`. For SPI, see `nix/uboot.nix`.
@@ -70,7 +71,7 @@ Add a `boards.<board>` entry to `flake.nix`. The flake derives `nixosConfigurati
 and the package set from this entry.
 
 - Set `modules` to the hardware and role modules. `mkSystem` adds the common modules.
-- Set `uboot` to the bootloader package. For a separate boot chain, set `installBootloader = false`
+- Set `uboot` to the bootloader package. For a separate boot chain, set `imageBootloader = null`
   and expose the standalone wrapper through `extraPackages` outside the board package's `result/` links.
 - Set `bootScript.bootargsBase`, `recoveryButtonPin` (empty to disable) and `ramdiskAddr` (empty
   for U-Boot's default). If firmware reserves memory, supply `loadLimits` with the kernel address,

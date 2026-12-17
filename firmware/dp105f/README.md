@@ -18,13 +18,11 @@ builder. Use a trusted builder and keep these outputs out of public caches.
 | `rk915_patch.bin`     | `lib/firmware/rockchip/rk915_patch.bin`       | Stock `/vendor/etc/firmware/rk915_patch.bin` |
 | `boot.img`            | build input only (`nix/chainload-dp105f.nix`) | Stock `boot` partition image                 |
 
-The RK915 pair is a straight copy out of the stock firmware (read-only
-`adb pull` of `/vendor/etc/firmware/` on a rooted unit, or from a stock
-firmware backup). The driver requests both files under `rockchip/`.
+Copy the RK915 pair from `/vendor/etc/firmware/` in the stock backup or use a read-only `adb pull`
+on a rooted unit. The driver requests both files under `rockchip/`.
 
-The chain-load package reuses the `boot.img` resource image (the stock device tree and boot logos the stock U-Boot
-needs) verbatim when wrapping the mainline U-Boot, and the same file is
-the restore image for the stock boot partition.
+The chain-loader preserves the stock device tree and boot logos from the `boot.img` resource image.
+Keep the original `boot.img` to restore the stock boot partition.
 
 ## GSL3676 touch firmware
 

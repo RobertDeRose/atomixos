@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Build a flashable disk image with optional raw Rockchip loaders.
-# Called from the Nix derivation — variables are substituted by Nix:
-#   @uboot@         — Rockchip loaders, empty for a chain-loaded board
-#   @bootPartition@ — path to the shared boot partition image
-#   @squashfs@     — path to squashfs image directory (contains rootfs.squashfs)
-#   @out@          — Nix output path
+# nix/image.nix substitutes these inputs before execution. Nix supplies $out at runtime.
+#   Payloads    @uboot@ (empty for chain-loading), @bootPartition@, @squashfs@
+#   Disk        @imageName@, @gptTailSlackMiB@
+#   Boot slots  @bootStartMiB@, @bootSizeMiB@, @bootTypeGuid@, @bootLabelA@, @bootLabelB@
+#   Root slots  @rootfsStartMiB@, @rootfsSizeMiB@, @rootfsTypeGuid@, @rootfsLabelA@, @rootfsLabelB@
 # shellcheck disable=SC2154  # Variables are injected by Nix substitute
 set -euo pipefail
 

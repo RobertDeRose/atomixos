@@ -54,6 +54,7 @@ nix/
   uboot.nix                        Rock64 U-Boot (SPI env, RAUC bootmeth, UMS)
   uboot-cm3.nix                    Radxa CM3 IO U-Boot (redundant eMMC env, RAUC bootmeth, UMS)
   uboot-dp105f.nix                 Mainline U-Boot for the stock Android boot chain
+  uboot-common.nix                 Common RAUC boot method and USB mass-storage policy
   uboot-mmc.nix                    Shared CM3 and DP105F environment and boot policy
   provision-cli.nix                Provisioning CLI package for activation and verification
   verification.nix                 Shared health check script, environment and dependencies

@@ -109,7 +109,8 @@ def test_invalid_stock(tmp_path, offset, value, error):
     build(tmp_path, stock=data, error=error)
 
 
-@pytest.mark.parametrize(("length", "error"), [(1631, "header"), (8196, "payloads")])
+# Truncate after the header page, two kernel pages, the ramdisk page and the resource magic.
+@pytest.mark.parametrize(("length", "error"), [(1631, "header"), (4 * 2048 + 4, "payloads")])
 def test_truncated_stock(tmp_path, length, error):
     """Rejects short headers and truncated resource data."""
     build(tmp_path, stock=stock_image()[:length], error=error)

@@ -12,8 +12,7 @@
 # Confirmation flow:
 #   After successful boot, Linux calls `rauc status mark-good` which
 #   internally uses fw_setenv to restore BOOT_x_LEFT=3.
-#   Environment location depends on the board: SPI flash on Rock64,
-#   redundant reserved sectors on CM3 eMMC or DP105F microSD.
+#   The board stores its environment in SPI flash or redundant reserved MMC sectors.
 #   See modules/first-boot.nix and scripts/first-boot.sh.
 
 echo "AtomixOS build: @buildId@"

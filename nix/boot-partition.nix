@@ -55,7 +55,10 @@ stdenvNoCC.mkDerivation {
       # The DTB owns the reserved range. Read its two-cell address and size.
       reg=$(fdtget -t x ${deviceTree}/${dtbPath} ${loadLimits.reservedNode} reg)
       read -r addrHi addrLo sizeHi sizeLo extra <<< "$reg"
-      [[ $addrHi == 0 && $sizeHi == 0 && -n $addrLo && -n $sizeLo && -z $extra ]]
+      if [[ $addrHi != 0 || $sizeHi != 0 || -z $addrLo || -z $sizeLo || $sizeLo == 0 || -n $extra ]]; then
+        echo "${board}: unexpected reg for ${loadLimits.reservedNode}: '$reg' (expected 0 address 0 size)" >&2
+        exit 1
+      fi
       reservedStart=$((16#$addrLo))
       reservedEnd=$((reservedStart + 16#$sizeLo))
       # booti may align the kernel up to the next 2 MiB boundary. Include BSS.

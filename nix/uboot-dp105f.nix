@@ -46,13 +46,11 @@
     CONFIG_USB_GADGET_PRODUCT_NUM=0x0156
     CONFIG_PHY=y
     CONFIG_PHY_ROCKCHIP_INNO_USB2=y
-    # ── Boot watchdog ───────────────────────────────────────────────────
-    # Leave the watchdog running into Linux so stalled boots spend a RAUC try.
-    # At 100 MHz, 20 s rounds up to 2^31 ticks (21.47 s). A 44 s request
-    # overflows U-Boot's 32-bit millisecond-to-tick calculation.
   ''
   + (import ./uboot-mmc.nix).extraConfig {
     mmc = 1;
+    # At 100 MHz this rounds to 2^31 ticks (21.47 s). A 44 s request
+    # overflows U-Boot's 32-bit millisecond-to-tick calculation.
     watchdogMs = 20000;
   };
 }).overrideAttrs
