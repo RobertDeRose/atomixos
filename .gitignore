@@ -78,6 +78,3 @@ mise.local.toml
 
 # Assembled GitHub Pages site
 /_site/
-
-# Generated mdBook output
-/book/

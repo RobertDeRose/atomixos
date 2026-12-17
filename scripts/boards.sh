@@ -2,6 +2,7 @@
 # Shared by the retained build, standalone artifacts and flash selection.
 read -r -a SUPPORTED_BOARDS <"$(dirname -- "${BASH_SOURCE[0]}")/boards.txt"
 
+# Validate the target and show a pipe-separated list of choices on error.
 require_board() {
 	local candidate
 	local IFS='|'

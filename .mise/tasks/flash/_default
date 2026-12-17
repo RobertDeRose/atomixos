@@ -46,10 +46,6 @@ if [ -z "$IMAGE_PATH" ]; then
 			fi
 			exit 1
 		fi
-		if [ "${built[0]}" = dp105f ]; then
-			echo "ERROR: DP105F requires --board dp105f and an explicit microSD disk." >&2
-			exit 1
-		fi
 		BOARD=${built[0]}
 		echo "Using the only built board: $BOARD"
 	fi
@@ -147,20 +143,6 @@ if [[ ${header:1024:16} != 4546492050415254 || ${#loader} != 8 ]]; then
 	echo "ERROR: expected an AtomixOS whole-disk GPT image." >&2
 	exit 1
 fi
-# The selected board fixes both the expected loader and the permitted media.
-native_sd=false
-if [[ $BOARD == dp105f ]]; then
-	native_sd=true
-fi
-if [[ $native_sd == false && $loader == 00000000 ]]; then
-	echo "ERROR: microSD images require --board dp105f and an explicit microSD disk." >&2
-	exit 1
-fi
-if [[ $native_sd == true && $loader != 00000000 ]]; then
-	echo "ERROR: expected a DP105F microSD image without a raw bootloader." >&2
-	exit 1
-fi
-
 # ── Resolve target disk ────────────────────────────────────────────────────────
 
 DISK="${usage_disk:-}"
@@ -188,12 +170,29 @@ verify_native_sd() {
 	fi
 }
 
+# Linux SD controllers can report RM=0. Only gateway images use this check.
+verify_gateway_media() {
+	[[ $OS != Darwin ]] || return 0
+	local target_disk is_external external_disk
+	target_disk=$(readlink -f "$DISK")
+	is_external=false
+	while read -r external_disk _; do
+		if [ -n "$external_disk" ] && [ "$(readlink -f "$external_disk")" = "$target_disk" ]; then
+			is_external=true
+		fi
+	done < <(linux_external_disks)
+	if [ "$is_external" != "true" ]; then
+		echo "ERROR: Not a removable or USB disk: $DISK"
+		echo "Available removable or USB disks:"
+		linux_external_disks | sed 's/^/  /'
+		exit 1
+	fi
+}
+
 # Even gateway auto-selection can pick a frame exposing stock eMMC over USB.
 verify_flash_target() {
 	local partitions
-	if [[ $native_sd == true ]]; then
-		verify_native_sd
-	fi
+	"$verify_media"
 	if [ "$OS" = Darwin ]; then
 		partitions=$(diskutil list "$DISK")
 	else
@@ -210,14 +209,6 @@ verify_flash_target() {
 		exit 1
 	fi
 }
-
-if [[ $native_sd == true ]]; then
-	if [ -z "$DISK" ]; then
-		echo "ERROR: DP105F requires an explicit microSD disk. Never use the frame recovery disk." >&2
-		exit 1
-	fi
-	echo "DP105F: verify your stock eMMC backup and restore procedure before writing. Use only the separate microSD card."
-fi
 
 select_macos_disk() {
 	local external_disks selection index line disk desc
@@ -339,13 +330,41 @@ select_linux_disk() {
 	done
 }
 
-if [ -z "$DISK" ]; then
-	if [ "$OS" = "Darwin" ]; then
-		DISK="$(select_macos_disk)"
-	else
-		DISK="$(select_linux_disk)"
+# Choose the allowed image layout, target discovery and media check together.
+# Repeat the media check immediately before writing in case the disk changed.
+case "$BOARD" in
+dp105f)
+	if [[ -z ${usage_board:-} ]]; then
+		echo "ERROR: DP105F requires --board dp105f and an explicit microSD disk." >&2
+		exit 1
 	fi
-fi
+	if [[ $loader != 00000000 ]]; then
+		echo "ERROR: expected a DP105F microSD image without a raw bootloader." >&2
+		exit 1
+	fi
+	if [[ -z $DISK ]]; then
+		echo "ERROR: DP105F requires an explicit microSD disk. Never use the frame recovery disk." >&2
+		exit 1
+	fi
+	echo "DP105F: verify your stock eMMC backup and restore procedure before writing. Use only the separate microSD card."
+	verify_media=verify_native_sd
+	next_step="Safely remove the microSD card and insert it in the frame."
+	;;
+*)
+	if [[ $loader == 00000000 ]]; then
+		echo "ERROR: microSD images require --board dp105f and an explicit microSD disk." >&2
+		exit 1
+	fi
+	verify_media=verify_gateway_media
+	if [[ $OS == Darwin ]]; then
+		next_step="The disk has been ejected. You can remove the eMMC module."
+		if [[ -z $DISK ]]; then DISK="$(select_macos_disk)"; fi
+	else
+		next_step="You can now remove the eMMC module or reboot the device."
+		if [[ -z $DISK ]]; then DISK="$(select_linux_disk)"; fi
+	fi
+	;;
+esac
 
 verify_flash_target
 
@@ -390,24 +409,6 @@ else
 	if [ "$(lsblk -ndo TYPE "$DISK")" != "disk" ]; then
 		echo "ERROR: Not a whole disk: $DISK (pass the disk, not a partition)"
 		exit 1
-	fi
-
-	# Native SD cards verified via sysfs can report RM=0. For gateways
-	# require a removable or USB disk, as in interactive selection.
-	if [[ $native_sd == false ]]; then
-		target_disk=$(readlink -f "$DISK")
-		is_external=false
-		while read -r external_disk _; do
-			if [ -n "$external_disk" ] && [ "$(readlink -f "$external_disk")" = "$target_disk" ]; then
-				is_external=true
-			fi
-		done < <(linux_external_disks)
-		if [ "$is_external" != "true" ]; then
-			echo "ERROR: Not a removable or USB disk: $DISK"
-			echo "Available removable or USB disks:"
-			linux_external_disks | sed 's/^/  /'
-			exit 1
-		fi
 	fi
 
 	# Never write a disk anything is using, including the running system's own
@@ -500,10 +501,4 @@ echo "=== Flash complete ==="
 echo ""
 echo "Image $IMAGE_PATH ($IMAGE_SIZE_MIB MiB) written to $DISK"
 echo ""
-if [[ $native_sd == true ]]; then
-	echo "Safely remove the microSD card and insert it in the frame."
-elif [ "$OS" = "Darwin" ]; then
-	echo "The disk has been ejected. You can remove the eMMC module."
-else
-	echo "You can now remove the eMMC module or reboot the device."
-fi
+echo "$next_step"
