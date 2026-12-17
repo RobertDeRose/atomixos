@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run one Nix command with the repository-root local build-policy overlay and
-# the optional `_RUT_OH_` serial root password.
+# Pass local build policy, a serial password hash and explicit DP105F firmware
+# inputs through --impure only when the command needs them.
 set -euo pipefail
 
 if (($# == 0)); then
@@ -53,8 +53,17 @@ fi
 # Only explicit frame outputs can read the owner's selected firmware files.
 unset ATOMIXOS_DP105F_FIRMWARE
 for argument in "$@"; do
+	# Restrict ignored inputs to explicit installables in this checkout.
 	case "$argument" in
-	.#dp105f | .#dp105f.* | .#nixosConfigurations.dp105f.*)
+	.#* | path:.#*) output=${argument#*\#} ;;
+	*) continue ;;
+	esac
+	case "$output" in
+	packages.*.*) output=${output#packages.*.} ;;
+	nixosConfigurations.*) output=${output#nixosConfigurations.} ;;
+	esac
+	case "$output" in
+	dp105f | dp105f.*)
 		export ATOMIXOS_DP105F_FIRMWARE="$repo_root/firmware/dp105f"
 		impure=true
 		;;

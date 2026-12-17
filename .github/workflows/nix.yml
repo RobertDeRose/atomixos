@@ -48,7 +48,7 @@ jobs:
 
   dp105f:
     # Exercise resolved kernel and U-Boot settings without proprietary inputs.
-    name: DP105F boot and kernel
+    name: Boot payloads and image layout
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 180
     permissions:
@@ -70,7 +70,7 @@ jobs:
           diagnostic-endpoint: ""
       - name: Verify boot payloads, image layout and flash selection
         run: |
-          nix build --no-link --print-build-logs \
+          ./scripts/nix-with-build-config.sh build --no-link --print-build-logs \
             .#checks.aarch64-linux.build-config-workflow \
             .#checks.aarch64-linux.boot-partition-size \
             .#checks.aarch64-linux.dp105f-board

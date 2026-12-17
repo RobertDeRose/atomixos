@@ -59,6 +59,8 @@ pkgs.runCommand "build-config-workflow-check"
     cp ${../../mise.toml} "$TEST_REPO/mise.toml"
     cp -R ${../../.mise/tasks} "$TEST_REPO/.mise/tasks"
     cp ${../../scripts/nix-with-build-config.sh} "$TEST_REPO/scripts/nix-with-build-config.sh"
+    cp ${../../scripts/boards.txt} "$TEST_REPO/scripts/boards.txt"
+    cp ${../../scripts/boards.sh} "$TEST_REPO/scripts/boards.sh"
     cp ${../../scripts/build.sh} "$TEST_REPO/scripts/build.sh"
     cp ${../../scripts/build-artifact.sh} "$TEST_REPO/scripts/build-artifact.sh"
     chmod +x "$TEST_REPO/scripts/"*.sh
@@ -76,6 +78,7 @@ pkgs.runCommand "build-config-workflow-check"
       cmp -n 4 -i $((64 * 512)):0 "$frame" /dev/zero
       cmp -n 4 -i $((16384 * 512)):0 "$frame" /dev/zero
     ''}
+    export FLASH_TEST=${./flash-task.sh}
     ${pkgs.bash}/bin/bash ${./build-config-workflow.sh}
     mkdir -p "$out"
   ''

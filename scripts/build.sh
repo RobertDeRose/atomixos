@@ -6,17 +6,9 @@ set -euo pipefail
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 # Never guess the board: a ROCK64 image on a CM3 (or the reverse) writes the wrong bootloader.
 BOARD=${usage_board:-}
-case "$BOARD" in
-dp105f | rock64 | cm3) ;;
-"")
-	echo "ERROR: choose a board with --board rock64|cm3|dp105f" >&2
-	exit 1
-	;;
-*)
-	echo "ERROR: unsupported board '$BOARD' (expected rock64, cm3 or dp105f)" >&2
-	exit 1
-	;;
-esac
+# shellcheck source=/dev/null
+source "$REPO_ROOT/scripts/boards.sh"
+require_board "$BOARD"
 
 if [[ -n "${usage_output:-}" && -f "$REPO_ROOT/build.dev.toml" ]]; then
 	output_name=${usage_output%/}

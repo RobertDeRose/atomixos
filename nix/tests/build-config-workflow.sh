@@ -15,6 +15,8 @@ cat >>"$fake_bin/nix" <<'EOF'
 set -euo pipefail
 printf 'dev=%s args=%s\n' "${ATOMIXOS_BUILD_DEV_CONFIG:-<unset>}" "$*" >>"${NIX_LOG:?}"
 
+printf 'fw=%s args=%s\n' "${ATOMIXOS_DP105F_FIRMWARE:-<unset>}" "$*" >>"${NIX_LOG}.fw"
+
 # The trailing space lets a pattern match a whole final argument.
 if [[ "${NIX_FAIL_MATCH:-}" && "$* " == *"$NIX_FAIL_MATCH"* ]]; then
   exit 23
@@ -44,8 +46,8 @@ if [[ "$output" ]]; then
     name=${installable#.#}
     target="$TEST_REPO/fake-output-${name//\//-}${FAKE_GENERATION:+-$FAKE_GENERATION}"
     mkdir -p "$target"
-    case "$name" in
-      rock64 | cm3 | dp105f)
+    source "$TEST_REPO/scripts/boards.sh"
+    if require_board "$name" 2>/dev/null; then
         mkdir -p "$target/image" "$target/rauc-bundle" "$target/uboot"
         # GPT signature at sector 1, raw loader only on gateways at sector 64.
         {
@@ -59,8 +61,7 @@ if [[ "$output" ]]; then
           fi
         } >"$target/image/atomixos-$name-26.05.img"
         touch "$target/rauc-bundle/$name.raucb"
-        ;;
-    esac
+    fi
   fi
   printf '%s\n' "$output" >>"$TEST_REPO/retained.log"
   rm -f "$output"
@@ -85,6 +86,16 @@ chmod +x "$fake_bin/nix" "$fake_bin/mise" "$fake_bin/limactl"
 
 export NIX_LOG="$log"
 export PATH="$fake_bin:$PATH"
+
+# Clear inherited paths for all other boards and unrelated flakes.
+for output in .#dp105f .#dp105f.image path:.#dp105f .#packages.aarch64-linux.dp105f .#nixosConfigurations.dp105f.config; do
+	"$TEST_REPO/scripts/nix-with-build-config.sh" eval "$output"
+	grep -Fx "fw=$TEST_REPO/firmware/dp105f args=eval $output --impure" "$log.fw"
+done
+for output in .#rock64 .#cm3 other#dp105f .#dp105f-other; do
+	ATOMIXOS_DP105F_FIRMWARE=/unused "$TEST_REPO/scripts/nix-with-build-config.sh" eval "$output"
+	grep -Fx "fw=<unset> args=eval $output" "$log.fw"
+done
 
 # Caller-selected transport is removed when the repository has no local overlay.
 : >"$log"
@@ -143,7 +154,7 @@ if (cd "$TEST_REPO" && usage_board=unknown ./scripts/build.sh) \
 	echo "unknown board unexpectedly succeeded" >&2
 	exit 1
 fi
-grep -Fx "ERROR: unsupported board 'unknown' (expected rock64, cm3 or dp105f)" "$TEST_REPO/invalid-board.err"
+grep -Fx "ERROR: unsupported board 'unknown' (expected rock64|cm3|dp105f)" "$TEST_REPO/invalid-board.err"
 test ! -s "$log"
 
 # A missing board is rejected rather than defaulting to ROCK64.
@@ -256,126 +267,8 @@ grep -Fx "Image: $sd_image (0 MiB)" "$TEST_REPO/dp105f.out"
 test "$(readlink "$TEST_REPO/.gcroots/rock64/current")" = "$rock64_target"
 test "$(readlink "$TEST_REPO/.gcroots/cm3/current")" = "$cm3_target"
 
-# Exercise the real task with all device discovery, writes and side effects stubbed.
-(
-	cd "$TEST_REPO"
-	flash=.mise/tasks/flash/_default
-	grep -Fx '#USAGE   choices "rock64" "cm3" "dp105f"' "$flash"
-	export REAL_CAT
-	REAL_CAT=$(command -v cat)
-	printf '#!%s\n' "$BASH" >"$fake_bin/mock-device"
-	cat >>"$fake_bin/mock-device" <<'EOF'
-set -eu
-tool=${0##*/}
-echo "$tool $*" >>devices.log
-case "$tool $*" in
-  'uname -s') echo "${HOST_OS:-Darwin}" ;;
-  'diskutil list external')
-    echo '/dev/disk91 (external, physical):'
-    echo '   0: GPT *16 GB disk91'
-    if [[ ${SECOND_DISK:-} ]]; then
-      echo '/dev/disk92 (external, physical):'
-      echo '   0: GPT *32 GB disk92'
-    fi
-    ;;
-  'diskutil info /') echo '   Device Node: /dev/disk0s1' ;;
-  'diskutil info /dev/disk9'*)
-    echo '   Whole: Yes'
-    echo '   Removable Media: Removable'
-    if [[ ${SWAP_DISK:-} ]] && grep -q '^diskutil unmountDisk ' devices.log; then
-      PROTOCOL=USB
-    fi
-    echo "   Protocol: ${PROTOCOL-USB}"
-    ;;
-  'diskutil list /dev/disk9'*) echo "   1: Linux ${PARTLABEL-boot-a} 128 MB disk92s1" ;;
-  'diskutil unmountDisk '*) exit "${UNMOUNT_STATUS:-0}" ;;
-  'cat /sys/class/block/mmcblk91/device/type') echo "${CARD_TYPE:-MMC}" ;;
-  'cat '*) exec "$REAL_CAT" "$@" ;;
-  'lsblk -nrpo NAME,PARTLABEL /dev/mmcblk91') echo "/dev/mmcblk91p1 ${PARTLABEL:-boot}" ;;
-  'diskutil eject '* | 'sync ' | 'sudo dd '* | 'dd '*) ;;
-  *) exit 1 ;;
-esac
-EOF
-	chmod +x "$fake_bin/mock-device"
-	for tool in uname diskutil sudo dd sync lsblk cat; do
-		ln -s mock-device "$fake_bin/$tool"
-	done
-	export usage_yes=true
-	run_flash() {
-		: >devices.log
-		usage_board=$1 usage_disk=$2 usage_image=${3:-} "$BASH" "$flash" </dev/null >flash.log 2>&1
-	}
-	refuse_flash() {
-		local expected=$1
-		shift
-		if run_flash "$@"; then
-			echo "flash unexpectedly succeeded: $*" >&2
-			exit 1
-		fi
-		grep -F "$expected" flash.log
-		if grep -E '^(sudo|dd|sync|diskutil list external|diskutil eject) ' devices.log; then
-			echo "unsafe device operation: $*" >&2
-			exit 1
-		fi
-	}
-
-	refuse_flash 'Builds exist for: rock64 cm3 dp105f' '' ''
-	refuse_flash 'expected rock64, cm3 or dp105f' unknown '' "$sd_image"
-	refuse_flash 'requires an explicit microSD disk' dp105f ''
-	SECOND_DISK=1 refuse_flash 'requires an explicit microSD disk' dp105f ''
-	refuse_flash 'USB recovery' dp105f /dev/disk91
-	PROTOCOL='' refuse_flash 'USB recovery' dp105f /dev/disk91
-	HOST_OS=Linux refuse_flash 'USB recovery' dp105f /dev/sdz
-	HOST_OS=Linux refuse_flash 'type SD' dp105f /dev/mmcblk91
-	HOST_OS=Linux CARD_TYPE=SD refuse_flash 'stock eMMC partitions' dp105f /dev/mmcblk91
-	PROTOCOL='Secure Digital' refuse_flash 'whole removable' dp105f /dev/disk92s1
-	for label in boot resource recovery userdata; do
-		PROTOCOL='Secure Digital' PARTLABEL=$label refuse_flash 'stock eMMC partitions' dp105f /dev/disk92
-	done
-	PROTOCOL='Secure Digital' UNMOUNT_STATUS=1 refuse_flash 'failed to unmount' dp105f /dev/disk92
-	PROTOCOL='Secure Digital' SWAP_DISK=1 refuse_flash 'USB recovery' dp105f /dev/disk92
-
-	cp "$sd_image" renamed.img
-	refuse_flash 'require --board dp105f' '' /dev/disk91 renamed.img
-	refuse_flash 'require --board dp105f' rock64 /dev/disk91 renamed.img
-	gzip -c renamed.img >renamed.img.gz
-	refuse_flash 'require --board dp105f' '' /dev/disk91 renamed.img.gz
-	refuse_flash 'without a raw bootloader' dp105f /dev/disk92 .gcroots/cm3/current/image/atomixos-cm3-26.05.img
-	touch frame156-chainload.img
-	refuse_flash 'stock boot partition' '' /dev/disk91 frame156-chainload.img
-	printf 'ANDROID!' >renamed.img
-	refuse_flash 'stock boot partition' '' /dev/disk91 renamed.img
-	refuse_flash 'stock boot partition' dp105f /dev/disk92 renamed.img
-	gzip -c renamed.img >renamed.img.gz
-	refuse_flash 'stock boot partition' '' /dev/disk91 renamed.img.gz
-	# An existing AtomixOS microSD card has a FAT volume named BOOT.
-	PROTOCOL='Secure Digital' PARTLABEL=BOOT run_flash dp105f /dev/disk92
-	grep -Fx "sudo dd if=$sd_image of=/dev/rdisk92 bs=4m status=progress" devices.log
-	grep -F 'microSD card' flash.log
-
-	# Gateway discovery still works, including automatic selection of a sole build.
-	# A gateway build can be the only image when the frame enters recovery.
-	if PARTLABEL=resource run_flash cm3 ''; then
-		echo "gateway auto-selection accepted stock eMMC" >&2
-		exit 1
-	fi
-	grep -F 'stock eMMC partitions' flash.log
-	grep -Fx 'diskutil list external' devices.log
-	if grep -E '^(sudo|dd|sync|diskutil unmountDisk|diskutil eject) ' devices.log; then
-		exit 1
-	fi
-	run_flash cm3 ''
-	grep -F 'sudo dd if=.gcroots/cm3/current/image/atomixos-cm3-26.05.img of=/dev/rdisk91 ' devices.log
-	mv .gcroots/cm3 cm3-only
-	mv .gcroots/rock64 rock64-only
-	refuse_flash 'requires --board dp105f' '' ''
-	refuse_flash 'requires --board dp105f' '' /dev/disk91
-	mv .gcroots/dp105f dp105f-only
-	mv rock64-only .gcroots/rock64
-	run_flash '' ''
-	grep -F 'Using the only built board: rock64' flash.log
-	grep -F 'sudo dd if=.gcroots/rock64/current/image/atomixos-rock64-26.05.img of=/dev/rdisk91 ' devices.log
-)
+# Flash tests use the images and retained roots created above.
+"$BASH" "$FLASH_TEST"
 
 # The supported task matrix routes only configuration-bearing project commands.
 grep -F '[tasks.check]' "$TEST_REPO/mise.toml"
@@ -396,8 +289,6 @@ grep -F './scripts/nix-with-build-config.sh build .#nixosConfigurations.bundle-t
 	"$TEST_REPO/mise.toml"
 grep -F 'run = "./scripts/build.sh"' "$TEST_REPO/mise.toml"
 grep -F 'flag "--board <board>" help="Target board" required=#true' "$TEST_REPO/mise.toml"
-awk '/^\[tasks\.build\]$/ { build = 1; next } /^\[/ { build = 0 } build' "$TEST_REPO/mise.toml" |
-	grep -Fx '  choices "rock64" "cm3" "dp105f"'
 if grep -R -F 'nix-with-build-config.sh' "$TEST_REPO/.mise/tasks/e2e" "$TEST_REPO/.mise/tasks/serial"; then
 	echo "excluded e2e or serial task unexpectedly uses local build policy" >&2
 	exit 1

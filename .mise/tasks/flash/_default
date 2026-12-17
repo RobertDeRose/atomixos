@@ -2,9 +2,7 @@
 #MISE description="Flash image to disk device (eMMC/SD) using dd with progress"
 #USAGE flag "-y --yes" help="Skip the prompt only (all target checks still apply)"
 #USAGE flag "-i --image <path>" help="Path to whole-disk image (default: .gcroots/<board>/current/image)"
-#USAGE flag "--board <board>" help="Required for DP105F or to choose between retained builds" {
-#USAGE   choices "rock64" "cm3" "dp105f"
-#USAGE }
+#USAGE flag "--board <board>" help="Required for DP105F or to choose between retained builds"
 #USAGE arg "[disk]" help="Whole disk (DP105F requires an explicit native SD device, no USB)"
 set -euo pipefail
 
@@ -25,24 +23,22 @@ board_image() {
 
 BOARD=${usage_board:-}
 IMAGE_PATH="${usage_image:-}"
-case "$BOARD" in
-"" | rock64 | cm3 | dp105f) ;;
-*)
-	echo "ERROR: unsupported board '$BOARD' (expected rock64, cm3 or dp105f)" >&2
-	exit 1
-	;;
-esac
+# shellcheck source=/dev/null
+source "$(dirname -- "${BASH_SOURCE[0]}")/../../../scripts/boards.sh"
+if [[ -n $BOARD ]]; then
+	require_board "$BOARD"
+fi
 
 if [ -z "$IMAGE_PATH" ]; then
 	if [ -z "$BOARD" ]; then
 		built=()
-		for candidate_board in rock64 cm3 dp105f; do
+		for candidate_board in "${SUPPORTED_BOARDS[@]}"; do
 			if board_image "$candidate_board" >/dev/null; then
 				built+=("$candidate_board")
 			fi
 		done
 		if [ ${#built[@]} -ne 1 ]; then
-			echo "ERROR: choose a board with --board rock64|cm3|dp105f, or pass --image <path>." >&2
+			echo "ERROR: choose a board with --board <board>, or pass --image <path>." >&2
 			if [ ${#built[@]} -gt 1 ]; then
 				echo "Builds exist for: ${built[*]}" >&2
 			else
@@ -140,9 +136,8 @@ image_header() {
 }
 
 header=$(image_header | tr -d '[:space:]')
-image_name=${IMAGE_PATH##*/}
 # Two hex digits per byte. Android boot images start with "ANDROID!".
-if [[ "$image_name" == *chainload*.img* || ${header:0:16} == 414e44524f494421 ]]; then
+if [[ ${header:0:16} == 414e44524f494421 ]]; then
 	echo "ERROR: Android chain-load images belong only on the stock boot partition. Never flash them as a disk." >&2
 	exit 1
 fi
@@ -152,11 +147,16 @@ if [[ ${header:1024:16} != 4546492050415254 || ${#loader} != 8 ]]; then
 	echo "ERROR: expected an AtomixOS whole-disk GPT image." >&2
 	exit 1
 fi
-if [[ "$BOARD" != dp105f && ($loader == 00000000 || $image_name == *dp105f*) ]]; then
+# The selected board fixes both the expected loader and the permitted media.
+native_sd=false
+if [[ $BOARD == dp105f ]]; then
+	native_sd=true
+fi
+if [[ $native_sd == false && $loader == 00000000 ]]; then
 	echo "ERROR: microSD images require --board dp105f and an explicit microSD disk." >&2
 	exit 1
 fi
-if [[ "$BOARD" == dp105f && $loader != 00000000 ]]; then
+if [[ $native_sd == true && $loader != 00000000 ]]; then
 	echo "ERROR: expected a DP105F microSD image without a raw bootloader." >&2
 	exit 1
 fi
@@ -169,7 +169,7 @@ OS=$(uname -s)
 
 # Stock recovery and older bootloaders may expose eMMC over USB. Require
 # native SD identification even when the partition map is missing.
-verify_dp105f_sd() {
+verify_native_sd() {
 	if [ "$OS" = Darwin ]; then
 		if ! [[ "$DISK" =~ ^/dev/disk[0-9]+$ ]] || ! diskutil info "$DISK" | awk '
 			/^[[:space:]]*Whole:[[:space:]]+Yes$/ { whole = 1 }
@@ -191,21 +191,27 @@ verify_dp105f_sd() {
 # Even gateway auto-selection can pick a frame exposing stock eMMC over USB.
 verify_flash_target() {
 	local partitions
-	if [ "$BOARD" = dp105f ]; then
-		verify_dp105f_sd
+	if [[ $native_sd == true ]]; then
+		verify_native_sd
 	fi
 	if [ "$OS" = Darwin ]; then
 		partitions=$(diskutil list "$DISK")
 	else
 		partitions=$(lsblk -nrpo NAME,PARTLABEL "$DISK")
 	fi
-	if [[ -z "$partitions" ]] || grep -Eq '(^|[[:space:]])(boot|resource|uboot|trust|misc|recovery|system|vendor|userdata|vbmeta|super)([[:space:]]|$)' <<<"$partitions"; then
+	# Match a complete label. A generic EFI system partition is not a stock Android system volume.
+	local labels='boot|resource|uboot|trust|misc|recovery|system|vendor|userdata|vbmeta|super'
+	local pattern="^/dev/[^[:space:]]+[[:space:]]+($labels)[[:space:]]*$"
+	if [[ $OS == Darwin ]]; then
+		pattern="[[:space:]]($labels)[[:space:]]+([*+]?([0-9.]+[[:space:]]+)?[[:alpha:]]+[[:space:]]+)?disk[0-9]+s[0-9]+[[:space:]]*$"
+	fi
+	if [[ -z "$partitions" ]] || grep -Eq "$pattern" <<<"$partitions"; then
 		echo "ERROR: cannot rule out stock eMMC partitions on $DISK." >&2
 		exit 1
 	fi
 }
 
-if [ "$BOARD" = dp105f ]; then
+if [[ $native_sd == true ]]; then
 	if [ -z "$DISK" ]; then
 		echo "ERROR: DP105F requires an explicit microSD disk. Never use the frame recovery disk." >&2
 		exit 1
@@ -388,7 +394,7 @@ else
 
 	# Native SD cards verified via sysfs can report RM=0. For gateways
 	# require a removable or USB disk, as in interactive selection.
-	if [ "$BOARD" != dp105f ]; then
+	if [[ $native_sd == false ]]; then
 		target_disk=$(readlink -f "$DISK")
 		is_external=false
 		while read -r external_disk _; do
@@ -494,7 +500,7 @@ echo "=== Flash complete ==="
 echo ""
 echo "Image $IMAGE_PATH ($IMAGE_SIZE_MIB MiB) written to $DISK"
 echo ""
-if [ "$BOARD" = dp105f ]; then
+if [[ $native_sd == true ]]; then
 	echo "Safely remove the microSD card and insert it in the frame."
 elif [ "$OS" = "Darwin" ]; then
 	echo "The disk has been ejected. You can remove the eMMC module."

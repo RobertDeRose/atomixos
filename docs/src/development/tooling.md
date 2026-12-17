@@ -73,13 +73,14 @@ Git rejects merges that require a merge commit.
 requests and manual dispatches. `.github/workflows/nix.yml` independently evaluates the flake with
 `flake check --no-build --system <system>` on `aarch64-linux` and `aarch64-darwin` runners. In parallel, its
 `uboot-scripts` job builds `checks.aarch64-linux.uboot-scripts`: a U-Boot sandbox binary that executes the compiled
-`boot.scr` and the `START_UMS` `PREBOOT`. The DP105F job builds the kernel, wireless module, device trees
-and U-Boot without owner firmware. It checks memory limits, small synthetic disk images and flash selection.
+`boot.scr` and the `START_UMS` `PREBOOT`. The `Boot payloads and image layout` job builds the kernel, wireless
+module, device trees and U-Boot without owner firmware. It checks memory limits, small synthetic disk images
+and flash selection.
 Full build and VM validation stays local through
 `./scripts/nix-with-build-config.sh flake check` or individual `nix build` commands, separately from `mise run check`.
-The DP105F job allows 180 minutes. The other Nix jobs and hk allow 45 minutes.
+The `Boot payloads and image layout` job allows 180 minutes. The other Nix jobs and hk allow 45 minutes.
 
-The `uboot-scripts`, DP105F and release board jobs use Magic Nix Cache. It stores
+The `uboot-scripts`, `Boot payloads and image layout` and release board jobs use Magic Nix Cache. It stores
 paths that are not on `cache.nixos.org` in the GitHub Actions cache, so later runs substitute them instead of
 rebuilding. GitHub scopes the cache by ref: pull request runs read the `dev` cache but cannot write to it. FlakeHub
 Cache and the action's diagnostics upload are disabled. A cache miss or rate limit only makes a run slower. The
