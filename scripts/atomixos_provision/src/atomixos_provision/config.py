@@ -75,6 +75,7 @@ def load_lan_defaults(path: Path | None = None) -> dict[str, Any]:
 SUPPORTED_INTERFACE_RE = re.compile(r"wan|lan|eth[0-9]+")
 LAN_INTERFACE_KEY = "lan"
 
+# Include the protected accounts in scripts/apply-users.py as well as system users.
 RESERVED_USERNAMES = frozenset(
     {
         "appsvc",
