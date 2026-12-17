@@ -5,7 +5,9 @@ application traffic you open. The LAN side serves isolated local devices. The de
 two.
 
 The experimental [DP105F frame](../dp105f.md) uses its RK915 WiFi adapter as `wan` and needs no LAN
-adapter. The two-interface layout below describes the gateways.
+adapter for operation. An optional USB Ethernet `lan` retains the static management address for
+[provisioning](../dp105f.md#configure-wifi-and-the-dashboard). The frame runs an NTP client and
+serves no DHCP, DNS or NTP. The two-interface layout below describes the gateways.
 
 ## Interface Roles
 

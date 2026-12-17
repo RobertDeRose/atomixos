@@ -1,6 +1,4 @@
-# Base NixOS configuration shared between Rock64 hardware and QEMU targets.
-# Contains all service configuration, networking, firewall, and application setup.
-# Hardware-specific settings (kernel, DTB, device paths) are in separate modules.
+# Shared system configuration for hardware boards and virtual machines.
 {
   config,
   lib,
@@ -22,12 +20,17 @@ let
   serialRootShell = serialRootDebug.enable && !serialRootLocked;
 in
 {
-  options.atomixos.board = lib.mkOption {
+  options.atomixos.role = lib.mkOption {
     type = lib.types.enum [
-      "rock64"
-      "cm3"
-      "dp105f"
+      "gateway"
+      "kiosk"
     ];
+    default = "gateway";
+    description = "Select the LAN services and local checks required for slot confirmation.";
+  };
+
+  options.atomixos.board = lib.mkOption {
+    type = lib.types.enum (lib.splitString " " (lib.trim (builtins.readFile ../scripts/boards.txt)));
     default = "rock64";
     description = "Board-specific U-Boot environment tools and hardware integration.";
   };
@@ -256,8 +259,7 @@ in
     boot.kexec.enable = false; # kexec-tools (~300 KB) — no kexec on A/B image
     services.lvm.enable = false; # lvm2 (~150 KB) — no LVM or device-mapper
 
-    # Disable systemd-timesyncd — we use chrony for NTP (chrony also serves
-    # NTP to LAN devices, which timesyncd cannot do).
+    # Chrony synchronizes both roles and serves LAN clients on gateways.
     services.timesyncd.enable = false;
 
     # D-Bus config files shipped by systemd reference the systemd-timesync
@@ -315,15 +317,6 @@ in
       ];
     };
 
-    # dnsmasq: disable mount-namespace sandboxing. Upstream sets ProtectSystem,
-    # ProtectHome, and PrivateTmp. Its preStart also runs chown which needs
-    # NSS resolution (provided by nsncd).
-    systemd.services.dnsmasq.serviceConfig = {
-      ProtectSystem = lib.mkForce false;
-      ProtectHome = lib.mkForce false;
-      PrivateTmp = lib.mkForce false;
-    };
-
     # systemd-remount-fs is not needed — the overlay root is already writable
     # and there's no meaningful remount to perform. The fstab entry for / says
     # "overlay" which systemd-remount-fs handles as a no-op anyway, but we
@@ -351,7 +344,6 @@ in
       "d /var/lib/private/systemd 0700 root root -"
       "d /var/lib/private/systemd/resolve 0755 systemd-resolve systemd-resolve -"
       "d /var/lib/chrony 0750 chrony chrony -"
-      "d /var/lib/dnsmasq 0755 dnsmasq dnsmasq -"
       "d /var/lib/appsvc 0750 appsvc appsvc -"
       "d /var/lib/appsvc/.config 0750 appsvc appsvc -"
       "d /var/lib/appsvc/.config/containers 0750 appsvc appsvc -"

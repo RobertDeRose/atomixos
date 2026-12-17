@@ -1,4 +1,4 @@
-# Settings shared by the Rockchip boards (ROCK64/RK3328, CM3/RK3566).
+# Settings shared by the Rockchip boards.
 # Board modules import this and add their kernel, device tree, storage paths,
 # and U-Boot environment location.
 {
@@ -8,6 +8,7 @@
   ...
 }:
 let
+  disk = config.boot.initrd.systemd.repart.device;
   ubootEnvTools = config.atomixos.ubootEnvTools;
 
   serialRootDebug = config.atomixos.serialRootDebug;
@@ -49,6 +50,30 @@ in
   boot.loader.grub.enable = false;
   boot.loader.generic-extlinux-compatible.enable = false;
 
+  boot.kernelPackages = pkgs.linuxPackagesFor (
+    pkgs.linux_latest.override {
+      enableCommonConfig = false;
+      autoModules = false;
+      ignoreConfigErrors = true;
+    }
+  );
+
+  # Linux attaches both slots and persistent data to the disk guarded by repart.
+  fileSystems."/boot" = {
+    device = "${disk}p1";
+    fsType = "vfat";
+  };
+  fileSystems."/data".device = lib.mkForce "${disk}p5";
+  atomixos.rauc = {
+    enable = lib.mkDefault true;
+    slots = {
+      boot0 = "${disk}p1";
+      rootfs0 = "${disk}p2";
+      boot1 = "${disk}p3";
+      rootfs1 = "${disk}p4";
+    };
+  };
+
   # Keep both stage-1 and stage-2 aware of the filesystems we provision in the
   # initrd so the required mkfs/fsck helpers are available to systemd-repart.
   boot.supportedFilesystems = [
@@ -62,13 +87,13 @@ in
 
   # /boot is boot slot A, which RAUC overwrites when B is running, and RAUC
   # refuses to install to a mounted slot. Never mount it at runtime: first-boot
-  # mounts it read-only only to read the fresh-flash /boot/config.toml seed.
+  # mounts it read-only only to read the provisioning seed.
   # No automount either: every service started with ProtectSystem= triggers
   # it, and the hourly logrotate run kept slot A mounted for minutes at a time.
   fileSystems."/boot".options = [ "noauto" ];
 
-  # The eMMC gap before the first GPT partition holds SPL and U-Boot (and on
-  # CM3 the U-Boot environment). systemd-repart's default discard pass trims
+  # The gap before the first partition holds bootloader data or redundant
+  # environment copies. systemd-repart's default discard pass trims
   # that gap, which destroys the bootloader and breaks subsequent reboots.
   boot.initrd.systemd.repart.discard = false;
 

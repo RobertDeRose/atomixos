@@ -171,6 +171,12 @@ CM3 builds always enforce the watchdog, whatever `enable_hardware` says: the CM3
 and the kernel stops feeding it 180 seconds after its driver registers, so systemd must hold it. `runtime_timeout` and
 `reboot_timeout` apply as usual. See [Boot stalls](../architecture/update-rollback.md#boot-stalls).
 
+### DP105F Watchdog
+
+The frame uses the internal watchdog at `ff1e0000`. The chain-loaded U-Boot starts it before Linux,
+so `enable_hardware = false` cannot turn off systemd's handoff. The runtime and reboot timeouts apply.
+See [handoff and confirmation](../specs/watchdog.md#scenario-the-dp105f-confirms-only-after-watchdog-handoff).
+
 ### Disable Watchdog Enforcement
 
 Keep a valid backend value but set the master switch to `false`:
@@ -183,8 +189,8 @@ backend = "internal"
 
 With enforcement disabled, a Rock64 systemd does not set `WatchdogDevice`, `RuntimeWatchdogSec`, or
 `RebootWatchdogSec`. The external always-running device-tree node is also omitted, so the external hardware is not
-armed accidentally. The backend choice has no runtime effect until enforcement is enabled. CM3 builds ignore the switch
-and keep enforcement on.
+armed accidentally. The backend choice has no runtime effect until enforcement is enabled. CM3 and DP105F
+keep enforcement on.
 
 ## Strict Validation
 
@@ -268,7 +274,7 @@ Lima tasks invoke the same wrapper inside the repository mounted at the same pat
 | `build:squashfs`            | Yes                   | Build immutable configured system policy (`--board`)         |
 | `build:rauc-bundle`         | Yes                   | Build configured update and audit sidecars (`--board`)       |
 | `build:boot-script`         | Yes                   | Reference the configured closure and squashfs ID (`--board`) |
-| `build:chainload`           | No                    | Wrap DP105F U-Boot using the local stock boot image          |
+| `build:chainload`           | Yes                   | Evaluates policy without changing the DP105F wrapper         |
 | `vm:bundle-test`            | Yes                   | Build an interactive configured-system test                  |
 | `e2e`, `e2e:*`, `e2e:debug` | No                    | Fixtures own explicit isolated configuration                 |
 | `serial:*`, `_lima`, `gc`   | No                    | Commands do not construct configured AtomixOS outputs        |

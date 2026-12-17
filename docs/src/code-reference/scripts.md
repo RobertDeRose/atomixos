@@ -52,8 +52,10 @@ both offsets empty. Initrd `systemd-repart` creates slot B and `/data` on first 
 ### build-chainload-img.py
 
 For [DP105F](../dp105f.md), `nix/chainload-dp105f.nix` packages the mainline U-Boot binary as the kernel
-in an Android v0 boot image. The packer validates the stock header and resource bounds, preserves the stock
-resources and rejects output that cannot fit the original partition. Use only with the stock `boot` partition.
+in an Android v0 boot image. The packer extends the arm64 `image_size` in a copy to cover appended
+relocations, rounded up to 4 KiB, before calculating the image ID. It validates the stock header and resource
+bounds, preserves the stock resources and rejects output that cannot fit the original partition.
+Use only with the stock `boot` partition.
 
 ### boot.cmd
 
@@ -84,41 +86,41 @@ These scripts run on the device, started by the systemd units in [NixOS Modules]
 
 ### first-boot.sh
 
-First-boot provisioning and slot confirmation, run by `first-boot.service`.
+`first-boot.service` owns initial activation and confirmation. See [first-boot exceptions](../architecture/update-rollback.md#first-boot-exception).
 
 1. Exit if `/data/.completed_first_boot` exists.
-2. Find provisioning input: a valid existing `/data/config/config.toml`, then `/boot/config.toml` on a fresh flash,
-   then `config.toml` on USB media (searched by label and partition label), and otherwise wait for the bootstrap web
-   console. The DP105F also checks boot A on retries (`ATOMIXOS_RETRY_BOOT_SEED=1`). Its kiosk service
-   requires a nonempty WiFi file before confirmation. The script mounts `/boot` read-only while reading the
-   seed and fails after three unsuccessful mount attempts.
-3. Import a selected seed into `/data/config/` and leave its promotion pending.
-4. For every source, apply managed users, synchronize Quadlet units, apply LAN and firewall settings where present,
-   and check required services. Clear the seed's pending marker only after these steps succeed. A failed required
-   step stops first boot.
-5. With RAUC enabled, the DP105F checks local kiosk services for 60 seconds and then rechecks required
-   applications. On all RAUC boards, initialize missing boot environment variables and mark the current slot good
-   only after the checks pass.
-6. Write a timestamp to `/data/.completed_first_boot`.
+2. Reuse a valid saved configuration or try boot A (fresh flash or `ATOMIXOS_RETRY_BOOT_SEED=1`),
+   labeled USB storage, then the bootstrap console. Mount boot A read-only for seed discovery.
+3. Import a selected seed with promotion pending. For every source, apply users, synchronize Quadlets
+   and check required services. Complete the seed promotion and validate the saved configuration.
+4. With RAUC enabled, run `ATOMIXOS_FIRST_BOOT_VERIFY --no-commit` if configured, initialize any
+   missing boot environment and mark the current slot good.
+5. Write a timestamp to `/data/.completed_first_boot`.
+
+### kiosk-seed.sh and kiosk-launcher.py
+
+`kiosk-seed.sh` copies [frame settings](../dp105f.md#configure-wifi-and-the-dashboard) from boot A.
+Inside Cage, `kiosk-launcher.py` attempts the configured transform, reports the selected output
+or failure in the journal, validates the URL and starts Chromium. A missing or invalid URL opens
+`about:blank`. Failure to rotate does not prevent browser startup.
 
 ### os-verification.sh
 
-Health check before committing a slot, run by `os-verification.service` on every boot after the first. Needs `rauc`,
-`jq`, `systemctl`, and `ip` on `PATH`.
+`os-verification.service` runs the script on every boot after provisioning. First boot can call
+`--no-commit` to skip steps 1 and 6 while retaining the same checks.
 
-1. Read the RAUC slot status; refuse to continue if it cannot be parsed.
-2. Check chrony and the services for `ATOMIXOS_VERIFICATION_ROLE`. Gateways require dnsmasq. Kiosks
-   require the display session, WiFi supplicant, networkd and resolved.
-3. Check firewall application and, on gateways, LAN application.
-4. Check `wan`: a missing interface or failed networkd configuration fails; a missing address only warns.
-5. On gateways check that `lan` has the provisioned gateway IP, or `172.20.30.1` without provisioned LAN settings.
-6. Check that every unit in `/data/config/health-required.json` is active, rootful or rootless.
-7. Repeat all checks every 5 seconds for 60 seconds (`ATOMIXOS_VERIFICATION_CHECK_INTERVAL`,
-   `ATOMIXOS_VERIFICATION_SUSTAIN_DURATION`).
-8. Run `rauc status mark-good` for the booted slot. This runs on every healthy boot, which restores the tries U-Boot
-   used.
-
-Any failure exits non-zero and leaves the slot uncommitted. Output goes to the journal and on to `/data/logs`.
+1. Read and validate the booted slot from RAUC status.
+2. Require chrony and all `ATOMIXOS_VERIFY_SERVICES` units. The gateway needs dnsmasq.
+   The kiosk needs Cage, the WiFi supplicant, networkd and resolved.
+3. Check firewall application and WAN presence. Failed networkd setup fails the check. On a kiosk,
+   unlisted or unmanaged WAN also fails. A missing address only warns. Gateways additionally require
+   successful LAN application and the configured LAN address.
+4. Run `first-boot-provision check-health` against `/data/config/activation-policy.json`, falling back
+   to `health-required.json` when the policy is absent. Check required rootful and rootless services.
+   If `ATOMIXOS_REQUIRE_WATCHDOG=1`, require PID 1 to hold a watchdog device.
+5. Repeat steps 2–4 every 5 seconds for 60 seconds (`ATOMIXOS_VERIFICATION_CHECK_INTERVAL` and
+   `ATOMIXOS_VERIFICATION_SUSTAIN_DURATION`). A failed sample stops verification.
+6. Run `rauc status mark-good` for the booted slot to restore its tries.
 
 ### os-upgrade.sh
 
@@ -158,8 +160,8 @@ outside managed state.
 
 ### lan-gateway-apply.py
 
-Renders the provisioned LAN settings from `/data/config/lan-settings.json`: the `lan` address drop-in, dnsmasq and
-chrony LAN configuration, and host entries. Fallback values come from `defaults/lan.json`.
+Renders the management address and host entries from `/data/config/lan-settings.json` with defaults
+from `defaults/lan.json`. Only gateways render dnsmasq and chrony LAN serving settings.
 
 ### provisioned-firewall-inbound.py
 
@@ -225,11 +227,13 @@ reports a consistent result. The files under `.mise/tasks/e2e/` hold the task me
 
 ### Developer scripts
 
-| Script                      | Purpose                                                                                   |
-|-----------------------------|-------------------------------------------------------------------------------------------|
-| `build.sh`                  | `mise run build --board <board>`: atomic build that retains the last two builds per board |
-| `nix-with-build-config.sh`  | Adds the `build.dev.toml` overlay and the hashed serial root password to Nix commands     |
-| `enable-docs-deployment.py` | `mise run docs:deployment:enable`: configures GitHub Pages through `gh`                   |
+| Script                      | Purpose                                                                                                            |
+|-----------------------------|--------------------------------------------------------------------------------------------------------------------|
+| `build.sh`                  | `mise run build --board <board>`: atomic build that retains the last two builds per board                          |
+| `boards.sh`                 | Validates build and flash targets against `boards.txt`                                                             |
+| `build-artifact.sh`         | Builds one `.#<board>.<artifact>` locally or in Lima and links `result-<board>-<artifact>`                         |
+| `nix-with-build-config.sh`  | Supplies local build overrides, the serial root password hash and, for explicit DP105F targets, `firmware/dp105f/` |
+| `enable-docs-deployment.py` | `mise run docs:deployment:enable`: configures GitHub Pages through `gh`                                            |
 
 ## mise Task Scripts
 

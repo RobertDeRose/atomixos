@@ -7,7 +7,7 @@
 # 3. Seeds the booted slot as pending in the custom backend
 # 4. Starts the os-verification service and verifies it marks the slot good
 #
-# No health manifest is provided, so container checks are skipped.
+# Exercise missing, empty and malformed required-unit manifests.
 # Only imports rauc.nix + hardware-qemu.nix — no podman/cockpit/traefik.
 #
 # Run:  nix build .#checks.aarch64-linux.rauc-confirm
@@ -40,8 +40,11 @@ let
 
     exec ${pkgs.rauc}/bin/rauc "$@"
   '';
+  provision = import ../provision-cli.nix { inherit pkgs; };
   # The os-verification script — same source as modules/os-verification.nix
   verificationScript = pkgs.writeShellScript "os-verification" ''
+    export PATH=${provision}/bin:$PATH
+    export ATOMIXOS_VERIFY_SERVICES=dnsmasq.service
     ${builtins.readFile ../../scripts/os-verification.sh}
   '';
 in
@@ -110,8 +113,7 @@ nixos-lib.runTest {
       };
 
       # ── os-verification service ──
-      # Replicated from modules/os-verification.nix but without podman
-      # dependency (no health manifest → podman is never called).
+      # Start manually after the test creates the LAN interface and RAUC state.
       systemd.services.os-verification = {
         # QEMU keeps kernel names; production boards use wan/lan.
         environment = {

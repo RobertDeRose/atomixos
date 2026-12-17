@@ -1,17 +1,17 @@
 """Exercise the kiosk launcher and slot confirmation with local doubles."""
 
-import json
 import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from shutil import which
-from unittest import skipUnless
 
 import pytest
 
 
+BASH = which("bash") or "/bin/bash"
+KIOSK_SERVICES = "kiosk.service systemd-networkd.service systemd-resolved.service wpa_supplicant-radio.service"
 ROOT = Path(__file__).resolve().parents[1]
 VERIFY = (ROOT / "scripts/os-verification.sh").read_text()
 STUBS = r"""
@@ -38,14 +38,25 @@ ip() {
         *) return 1 ;;
     esac
 }
-sleep() {
-    if [[ $FAILED == demo.service ]]; then touch app-down; fi
+sleep() { :; }
+first-boot-provision() {
+    [[ $1 == check-health && ($FAILED != demo.service || ${ELAPSED:-0} != 1) ]]
 }
 """
 
 
 def verify(role="kiosk", *, failed="", link="offline", setup="configuring"):
-    """Run the real check with two sustained samples and a simulated boot slot."""
+    """Runs two sustained samples on a simulated boot slot.
+
+    Args:
+        role: Board role or None for the default gateway.
+        failed: Unit that becomes unhealthy during verification.
+        link: Simulated address history.
+        setup: WAN setup state returned by networkctl.
+
+    Returns:
+        Completed verification process including both log streams.
+    """
     env = {
         "PATH": os.environ["PATH"],
         "ATOMIXOS_VERIFICATION_SUSTAIN_DURATION": "2",
@@ -56,13 +67,15 @@ def verify(role="kiosk", *, failed="", link="offline", setup="configuring"):
         "LINK": link,
         "SETUP": setup,
     }
-    if role:
+    env["ATOMIXOS_VERIFY_SERVICES"] = KIOSK_SERVICES if role == "kiosk" else "dnsmasq.service"
+    if role is not None:
         env["ATOMIXOS_VERIFICATION_ROLE"] = role
     with tempfile.TemporaryDirectory() as tmp:
+        env["ATOMIXOS_CONFIG_ROOT"] = tmp
         Path(tmp, "cmdline").write_text("rauc.slot=boot.1\n")
-        script = VERIFY.replace("/proc/cmdline", "cmdline").replace("/data/config/", "./")
+        script = VERIFY.replace("/proc/cmdline", "cmdline")
         return subprocess.run(
-            [which("bash") or "/bin/bash", "-s"],
+            [BASH, "-s"],
             input=STUBS + script,
             env=env,
             cwd=tmp,
@@ -73,6 +86,7 @@ def verify(role="kiosk", *, failed="", link="offline", setup="configuring"):
 
 
 def test_kiosk_without_lan_or_lease():
+    """An offline kiosk can confirm once."""
     result = verify()
     assert result.returncode == 0, result.stderr
     assert result.stdout.count("confirmed") == 1
@@ -81,6 +95,7 @@ def test_kiosk_without_lan_or_lease():
 
 
 def test_kiosk_remains_healthy_across_lease_loss_and_recovery():
+    """Losing a lease alone does not block confirmation."""
     result = verify(link="reconnect")
     assert result.returncode == 0, result.stderr
     assert result.stderr.count("WAN address: 192.0.2.2") == 2
@@ -88,7 +103,8 @@ def test_kiosk_remains_healthy_across_lease_loss_and_recovery():
 
 
 def test_local_service_regression_blocks_confirmation():
-    for service in ("kiosk", "wpa_supplicant-radio", "systemd-networkd", "systemd-resolved"):
+    """A service failure between samples prevents confirmation."""
+    for service in ("kiosk", "wpa_supplicant-radio", "systemd-networkd", "systemd-resolved", "chronyd", "demo"):
         result = verify(failed=f"{service}.service")
         assert result.returncode != 0
         assert "regressed during sustained check" in result.stderr
@@ -96,6 +112,7 @@ def test_local_service_regression_blocks_confirmation():
 
 
 def test_broken_uplink_blocks_confirmation():
+    """Missing or unmanaged WiFi prevents confirmation."""
     for setup in ("failed", "missing", "unmanaged", ""):
         result = verify(setup=setup)
         assert result.returncode != 0
@@ -103,7 +120,8 @@ def test_broken_uplink_blocks_confirmation():
 
 
 def test_gateway_still_requires_lan_and_gateway_services():
-    result = verify(role="", link="gateway")
+    """The gateway still checks its LAN address and local services."""
+    result = verify(role=None, link="gateway")
     assert result.returncode == 0, result.stderr
     assert "confirmed" in result.stdout
     assert "dnsmasq.service" in result.stdout
@@ -113,8 +131,19 @@ def test_gateway_still_requires_lan_and_gateway_services():
     assert "confirmed" not in verify(role="unknown", link="gateway").stdout
 
 
-def run_first_boot(tmp_path, *, failed="", frame=True):
-    """Run first boot against a temporary seed, config and simulated system services."""
+def run_first_boot(tmp_path, *, failed="", frame=True, setup="configuring", watchdog=False):
+    """Runs first boot with simulated services.
+
+    Args:
+        tmp_path: Directory containing the seed or saved configuration.
+        failed: Command or unit that fails.
+        frame: Whether to run sustained first-boot verification.
+        setup: WAN setup state.
+        watchdog: Require a watchdog on a test host without one.
+
+    Returns:
+        Completed first-boot process with captured output.
+    """
     checker = tmp_path / "verify"
     checker.write_text("#!/usr/bin/env bash\n" + STUBS + VERIFY)
     checker.chmod(0o755)
@@ -132,7 +161,7 @@ def run_first_boot(tmp_path, *, failed="", frame=True):
             case "$1" in
                 import) cp "$2" "$3/config.toml" && touch "$3.atomixos-promotion-pending" ;;
                 validate) test -s "$2" ;;
-                check-health) [[ ! -f app-down ]] ;;
+                check-health) return 0 ;;
                 complete-initial) rm "$2.atomixos-promotion-pending" ;;
                 *) return 1 ;;
             esac
@@ -144,6 +173,9 @@ def run_first_boot(tmp_path, *, failed="", frame=True):
         "PATH": os.environ["PATH"],
         "FAILED": failed,
         "ATOMIXOS_CONFIG_ROOT": str(config),
+        "ATOMIXOS_REQUIRE_WATCHDOG": "1" if watchdog else "0",
+        "SETUP": setup,
+        "LINK": "offline",
         "ATOMIXOS_FIRST_BOOT_SENTINEL": str(tmp_path / "sentinel"),
         "ATOMIXOS_INITRD_MARKER": str(tmp_path / "fresh-flash"),
         "ATOMIXOS_BOOT_CONFIG_PATH": str(tmp_path / "seed.toml"),
@@ -156,9 +188,11 @@ def run_first_boot(tmp_path, *, failed="", frame=True):
     }
     if frame:
         env["ATOMIXOS_RETRY_BOOT_SEED"] = "1"
-        env["ATOMIXOS_KIOSK_HEALTH_CHECK"] = str(checker)
+        env["ATOMIXOS_VERIFICATION_ROLE"] = "kiosk"
+        env["ATOMIXOS_VERIFY_SERVICES"] = KIOSK_SERVICES
+        env["ATOMIXOS_FIRST_BOOT_VERIFY"] = str(checker)
     return subprocess.run(
-        [which("bash") or "/bin/bash", "-s"],
+        [BASH, "-s"],
         input=stubs + first_boot,
         cwd=tmp_path,
         env=env,
@@ -187,16 +221,18 @@ def test_frame_retries_boot_config_without_fresh_marker(tmp_path):
 
 @pytest.fixture(params=["existing", "seed"])
 def boot_source(tmp_path, request):
-    """Start with a saved configuration or an unconsumed boot seed."""
+    """Sets up the initial provisioning source.
+
+    Returns:
+        The selected source name.
+    """
     (tmp_path / "config").mkdir()
     path = "config/config.toml" if request.param == "existing" else "seed.toml"
     (tmp_path / path).write_text("version = 1\n")
     return request.param
 
 
-@pytest.mark.parametrize(
-    "failed", ["atomixos-apply-users.service", "quadlet-sync.service", "check-health"]
-)
+@pytest.mark.parametrize("failed", ["atomixos-apply-users.service", "quadlet-sync.service", "check-health"])
 def test_first_boot_stops_on_activation_failure(tmp_path, boot_source, failed):
     """A healthy kiosk cannot compensate for a failed provisioning step."""
     result = run_first_boot(tmp_path, failed=failed)
@@ -204,25 +240,29 @@ def test_first_boot_stops_on_activation_failure(tmp_path, boot_source, failed):
     assert "complete-initial" not in result.stdout
     assert "mark-good" not in result.stdout
     assert not (tmp_path / "sentinel").exists()
-    assert (tmp_path / "config.atomixos-promotion-pending").exists() == (boot_source == "seed")
+    marker = tmp_path / "config.atomixos-promotion-pending"
+    assert marker.exists() == (boot_source == "seed")
 
+    # Boot recovery retains an imported initial root and clears its pending marker.
+    marker.unlink(missing_ok=True)
+    (tmp_path / "seed.toml").write_text("version = 2\n")
     retry = run_first_boot(tmp_path)
     assert retry.returncode == 0, retry.stderr
+    assert "import" not in retry.stdout
+    assert (tmp_path / "config/config.toml").read_text() == "version = 1\n"
     assert retry.stdout.count("status mark-good boot.0") == 1
     assert (tmp_path / "sentinel").exists()
 
 
 @pytest.mark.usefixtures("boot_source")
-def test_first_boot_rechecks_apps_after_kiosk_health(tmp_path):
-    """Keep the slot unconfirmed if a required app exits while the kiosk stays healthy."""
+def test_first_boot_samples_apps_during_verification(tmp_path):
+    """A required app failure blocks confirmation even when the kiosk stays healthy."""
     result = run_first_boot(tmp_path, failed="demo.service")
-    assert "Sustained health check passed" in result.stderr
-    assert "required provisioned services are not healthy" in result.stdout
+    assert "regressed during sustained check" in result.stderr
     assert result.returncode != 0
     assert "mark-good" not in result.stdout
     assert not (tmp_path / "sentinel").exists()
 
-    (tmp_path / "app-down").unlink()
     retry = run_first_boot(tmp_path)
     assert retry.returncode == 0, retry.stderr
     assert retry.stdout.count("status mark-good boot.0") == 1
@@ -230,7 +270,7 @@ def test_first_boot_rechecks_apps_after_kiosk_health(tmp_path):
 
 
 def test_first_boot_retry_requires_stable_local_services(tmp_path):
-    """Leave the slot and sentinel uncommitted until the offline kiosk recovers."""
+    """The slot and sentinel remain uncommitted until the offline kiosk recovers."""
     sentinel = tmp_path / "sentinel"
     (tmp_path / "config").mkdir()
     (tmp_path / "config/config.toml").write_text("version = 1\n")
@@ -247,44 +287,22 @@ def test_first_boot_retry_requires_stable_local_services(tmp_path):
             assert sentinel.exists()
 
 
-def kiosk_config(attribute):
-    """Evaluate one kiosk config attribute with argument recorders."""
-    expression = (
-        r"""
-      (import ./modules/kiosk-dp105f.nix {
-        config.atomixos.kiosk.enable = true;
-        config.atomixos.kiosk.display.rotation = "90";
-        config.atomixos.kiosk.display.output = "DSI-1";
-        config.atomixos.network.wanInterface = "wan";
-        lib.mkIf = enabled: settings: assert enabled; settings;
-        lib.getExe = package: package;
-        pkgs.cage = "cage";
-        pkgs.chromium = "./chromium";
-        pkgs.wlr-randr = "./wlr-randr";
-        pkgs.python3Minimal = "/usr";
-        pkgs.writeScript = name: script: script;
-      }).config.
-    """.strip()
-        + attribute
+@pytest.mark.usefixtures("boot_source")
+@pytest.mark.parametrize("failure", ["unmanaged", "watchdog"])
+def test_first_boot_requires_wan_setup_and_watchdog(tmp_path, failure):
+    """Neither a broken uplink nor a missing required watchdog can confirm a slot."""
+    result = run_first_boot(
+        tmp_path, setup="unmanaged" if failure == "unmanaged" else "configured", watchdog=failure == "watchdog"
     )
-    command = subprocess.check_output(
-        [which("nix-instantiate"), "--store", "dummy://", "--eval", "--strict", "--json", "--expr", expression],
-        cwd=ROOT,
-        text=True,
-    )
-    return json.loads(command)
+    assert result.returncode != 0
+    assert failure in result.stderr
+    assert "mark-good" not in result.stdout
+    assert not (tmp_path / "sentinel").exists()
 
 
-def kiosk_service(attribute):
-    """Evaluate one kiosk systemd service attribute."""
-    return kiosk_config("systemd.services." + attribute)
-
-
-@skipUnless(which("nix-instantiate"), "Seed test needs the Nix evaluator")
 def test_interrupted_seed_preserves_completed_files(tmp_path):
-    """Block confirmation until WiFi is present and retry partial copies."""
-    script = kiosk_service("kiosk-seed.script")
-    script = script.replace("/data/kiosk", "kiosk").replace("/boot", "boot")
+    """Missing WiFi blocks confirmation and partial copies are retried."""
+    script = (ROOT / "scripts/kiosk-seed.sh").read_text().replace("/boot", "boot")
     stubs = """
         mount() { :; }
         umount() { :; }
@@ -301,7 +319,7 @@ def test_interrupted_seed_preserves_completed_files(tmp_path):
         if wifi is not None:
             (boot / "wpa_supplicant.conf").write_text(wifi)
         result = subprocess.run(
-            [which("bash") or "/bin/bash", "-c", stubs + script],
+            [BASH, "-c", stubs + script, "seed", "kiosk/wpa_supplicant.conf", "kiosk/dashboard.url"],
             cwd=tmp_path,
             capture_output=True,
             text=True,
@@ -319,22 +337,40 @@ def test_interrupted_seed_preserves_completed_files(tmp_path):
     assert not (data / "wpa_supplicant.conf.new").exists()
 
 
-@skipUnless(which("nix-instantiate"), "Launcher test needs the Nix evaluator")
-def test_dashboard_is_one_literal_argument(tmp_path):
-    """Pass a valid URL to Chromium unchanged as a single argument."""
-    start = kiosk_service("kiosk.serviceConfig.ExecStart")
-    assert start.startswith("cage -s -- ")
-    launcher = start.removeprefix("cage -s -- ").replace("/data/kiosk/dashboard.url", "dashboard.url")
+def launcher(tmp_path, output):
+    """Creates a launcher command with display and browser recorders.
+
+    Args:
+        tmp_path: Working directory for the test.
+        output: Name advertised by the compositor.
+
+    Returns:
+        Argument list for the production launcher.
+    """
     recorder = tmp_path / "chromium"
     recorder.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
     recorder.chmod(0o755)
     randr = tmp_path / "wlr-randr"
     randr.write_text(
         "#!/bin/sh\n"
-        'if [ "$#" -eq 0 ]; then echo \'DSI-1 "Unknown (DSI-1)"\'; '
-        'else echo "$@" >> wlr-randr.args; fi\n'
+        'if [ "$#" -eq 0 ]; then echo \'@OUTPUT@ "Unknown"\'; '
+        'else echo "$@" >> wlr-randr.args; fi\n'.replace("@OUTPUT@", output)
     )
     randr.chmod(0o755)
+    return [
+        sys.executable,
+        str(ROOT / "scripts/kiosk-launcher.py"),
+        "90",
+        "DSI-1",
+        str(randr),
+        str(recorder),
+        "dashboard.url",
+    ]
+
+
+def test_dashboard_is_one_literal_argument(tmp_path):
+    """Chromium receives a valid URL unchanged as a single argument."""
+    command = launcher(tmp_path, "DSI-1")
     url = "https://dashboard.invalid/a%20b%2F%25?name=$USER&other=1#tab"
     for value, expected in (
         (None, "about:blank"),
@@ -350,7 +386,7 @@ def test_dashboard_is_one_literal_argument(tmp_path):
     ):
         if value is not None:
             (tmp_path / "dashboard.url").write_text(value)
-        args = subprocess.check_output([sys.executable, "-c", launcher], cwd=tmp_path, text=True)
+        args = subprocess.check_output(command, cwd=tmp_path, text=True)
         assert [arg for arg in args.splitlines() if not arg.startswith("--")] == [expected]
     # Every launch applies the portrait transform to the preferred output.
     applied = (tmp_path / "wlr-randr.args").read_text().splitlines()
@@ -358,30 +394,8 @@ def test_dashboard_is_one_literal_argument(tmp_path):
     assert set(applied) == {"--output DSI-1 --transform 90"}
 
 
-@skipUnless(which("nix-instantiate"), "Launcher test needs the Nix evaluator")
 def test_rotation_discovers_output_when_preferred_is_absent(tmp_path):
-    """Fall back to the sole reported output instead of assuming its name."""
-    start = kiosk_service("kiosk.serviceConfig.ExecStart")
-    launcher = start.removeprefix("cage -s -- ").replace("/data/kiosk/dashboard.url", "dashboard.url")
-    recorder = tmp_path / "chromium"
-    recorder.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
-    recorder.chmod(0o755)
-    randr = tmp_path / "wlr-randr"
-    randr.write_text(
-        "#!/bin/sh\n"
-        'if [ "$#" -eq 0 ]; then echo \'DP-1 "Unknown (DP-1)"\'; '
-        'else echo "$@" >> wlr-randr.args; fi\n'
-    )
-    randr.chmod(0o755)
-    subprocess.check_output([sys.executable, "-c", launcher], cwd=tmp_path, text=True)
-    assert (tmp_path / "wlr-randr.args").read_text().splitlines() == [
-        "--output DP-1 --transform 90"
-    ]
-
-
-@skipUnless(which("nix-instantiate"), "Touch mapping test needs the Nix evaluator")
-def test_touch_is_mapped_to_panel_output():
-    """Map the Silead touch device to the panel so Cage rotates its taps."""
-    rules = kiosk_config("services.udev.extraRules")
-    assert 'ATTRS{name}=="silead_ts"' in rules
-    assert 'ENV{WL_OUTPUT}="DSI-1"' in rules
+    """Fallback rotates the discovered display and reports a touch mapping mismatch."""
+    result = subprocess.run(launcher(tmp_path, "eDP-1"), cwd=tmp_path, text=True, capture_output=True, check=True)
+    assert "touch mapped to DSI-1, detected eDP-1" in result.stderr
+    assert (tmp_path / "wlr-randr.args").read_text().splitlines() == ["--output eDP-1 --transform 90"]

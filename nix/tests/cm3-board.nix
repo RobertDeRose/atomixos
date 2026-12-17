@@ -10,9 +10,15 @@ let
   inherit (pkgs) lib;
   cm3 = self.nixosConfigurations.cm3.config;
   uboot = self.packages.${pkgs.stdenv.hostPlatform.system}.cm3.uboot;
-  inherit (import ./uboot-settings.nix { inherit lib uboot; }) ubootConfig enabledSettings;
-  fwEnvConfig = cm3.environment.etc."fw_env.config".text;
-  fwEnvLines = builtins.filter (line: line != "") (map lib.trim (lib.splitString "\n" fwEnvConfig));
+  inherit
+    (import ./uboot-settings.nix {
+      inherit lib uboot;
+      board = cm3;
+    })
+    ubootConfig
+    fwEnvLines
+    checkSettings
+    ;
   envSize = ubootConfig "ENV_SIZE";
   # `_RUT_OH_` without a password, and with a required one, built in or missing.
   # Each fixture forces both options, so build.toml policy cannot change them.
@@ -113,27 +119,14 @@ assert builtins.any (lib.hasInfix "serial root shells are disabled") cm3Locked.w
 # RAUC refuses to install to a mounted slot, so boot slot A is never mounted at
 # runtime, not even by an automount that any sandboxed service could trigger.
 assert cm3.fileSystems."/boot".options == [ "noauto" ];
+assert cm3.atomixos.role == "gateway";
+assert cm3.services.dnsmasq.enable;
+assert uboot.defconfig == "radxa-cm3-io-rk3566_defconfig";
 pkgs.runCommand "test-cm3-board"
   {
-    passAsFile = [ "enabledSettings" ];
-    enabledSettings = lib.concatLines enabledSettings;
   }
   ''
-    # Every enabled extraConfig line must survive into U-Boot's resolved .config;
-    # Kconfig drops unknown or renamed symbols without an error.
-    missing=0
-    while IFS= read -r setting; do
-      if ! grep -qxF -- "$setting" ${uboot}/u-boot.config; then
-        echo "uboot-cm3 .config lacks: $setting" >&2
-        missing=1
-      fi
-    done <"$enabledSettingsPath"
-    test "$missing" -eq 0
-    # Only U-Boot proper runs the watchdog: SPL hands over to it unarmed.
-    ! grep -E '^CONFIG_SPL_(WDT|WATCHDOG)=y' ${uboot}/u-boot.config
-    grep -F 'defconfig = "radxa-cm3-io-rk3566_defconfig";' ${../../nix/uboot-cm3.nix}
-    grep -F 'CONFIG_ENV_IS_IN_MMC=y' ${../../nix/uboot-cm3.nix}
-    grep -F 'CONFIG_ENV_REDUNDANT=y' ${../../nix/uboot-cm3.nix}
+    ${checkSettings}
     grep -F 'dtbPath = nixosConfig.hardware.deviceTree.name;' ${../../nix/boot-partition.nix}
     grep -F 'atomixos.lowerdev=''${atomixos_lowerdev}' ${../../scripts/boot.cmd}
     grep -F '"@compatible@" "''${nixosConfig.atomixos.rauc.compatible}"' ${../../nix/rauc-bundle.nix}

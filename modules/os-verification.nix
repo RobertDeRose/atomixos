@@ -1,8 +1,4 @@
-# OS verification service — post-update health check.
-# Validates device-local services for the configured role before committing the RAUC slot.
-#
-# First boot owns initial confirmation and uses just the local kiosk checks
-# on frames. Later boots run the full verification service.
+# Slot verification after initial provisioning.
 {
   config,
   lib,
@@ -12,14 +8,7 @@
 
 let
   cfg = config.atomixos.rauc;
-  kiosk = config.atomixos.kiosk.enable or false;
-  wan = config.atomixos.network.wanInterface or "wan";
-  kioskServices = [
-    "kiosk.service"
-    "systemd-networkd.service"
-    "systemd-resolved.service"
-    "wpa_supplicant-${wan}.service"
-  ];
+  verification = import ../nix/verification.nix { inherit config lib pkgs; };
   dependencies = [
     "atomixos-apply-users.service"
     "atomixos-config-recover.service"
@@ -28,24 +17,17 @@ let
     "quadlet-sync.service"
     "rauc.service"
   ]
-  ++ (if kiosk then kioskServices else [ "lan-gateway-apply.service" ]);
-  verificationScript = pkgs.writeShellScript "os-verification" (
-    builtins.readFile ../scripts/os-verification.sh
-  );
+  ++ verification.dependencies;
 in
 {
-  systemd.services.first-boot = lib.mkIf (cfg.enable && kiosk) {
-    after = kioskServices;
-    wants = kioskServices;
-    environment = {
-      ATOMIXOS_KIOSK_HEALTH_CHECK = "${verificationScript}";
-      ATOMIXOS_WAN_INTERFACE = wan;
-    };
+  options.atomixos.verification.services = lib.mkOption {
+    type = lib.types.listOf lib.types.str;
+    description = "Role-specific systemd units that must stay active during slot verification.";
   };
-
-  # ── os-verification.service ─────────────────────────────────────────────────
-
-  systemd.services.os-verification = lib.mkIf cfg.enable {
+  config.atomixos.verification.services = lib.mkIf (config.atomixos.role == "gateway") [
+    "dnsmasq.service"
+  ];
+  config.systemd.services.os-verification = lib.mkIf cfg.enable {
     description = "OS update verification - local health check";
     after = dependencies;
     wants = dependencies;
@@ -56,30 +38,15 @@ in
     unitConfig.ConditionPathExists = "/data/.completed_first_boot";
     unitConfig.RequiresMountsFor = [ "/data" ];
 
-    environment = {
-      ATOMIXOS_VERIFICATION_ROLE = if kiosk then "kiosk" else "gateway";
-      ATOMIXOS_WAN_INTERFACE = wan;
-      # A bootloader-started watchdog must be held by systemd before the slot is confirmed.
-      ATOMIXOS_REQUIRE_WATCHDOG = if config.atomixos.watchdog.bootloaderStarted then "1" else "0";
-    }
-    // lib.optionalAttrs (!kiosk) {
-      ATOMIXOS_LAN_INTERFACE = config.atomixos.network.lanInterface or "lan";
-    };
-
-    path = [
+    inherit (verification) environment;
+    path = verification.path ++ [
       pkgs.rauc
-      pkgs.jq
-      pkgs.systemd
-      pkgs.iproute2
-      pkgs.coreutils
-      pkgs.gnugrep
-      pkgs.shadow
-      pkgs.util-linux
+      (import ../nix/provision-cli.nix { inherit pkgs; })
     ];
 
     serviceConfig = {
       Type = "oneshot";
-      ExecStart = verificationScript;
+      ExecStart = verification.script;
       RemainAfterExit = true;
 
       TimeoutStartSec = 180; # local service checks + sustained check

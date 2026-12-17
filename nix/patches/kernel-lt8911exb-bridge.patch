@@ -1,3 +1,8 @@
+Subject: [PATCH] drm/bridge: add Lontium LT8911EXB support for the DP105F
+
+Adapted from the framarchy LT8911EXB driver for the sibling frame.
+The driver carries the GPL-2.0 SPDX identifier.
+
 diff --git a/drivers/gpu/drm/bridge/Kconfig b/drivers/gpu/drm/bridge/Kconfig
 index 39385deaf..51d55f11c 100644
 --- a/drivers/gpu/drm/bridge/Kconfig

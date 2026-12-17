@@ -31,8 +31,8 @@ sequenceDiagram
 
 ## Boot-Count Mechanism
 
-U-Boot keeps three variables in its environment, which is in SPI flash on ROCK64 and on eMMC on the CM3.
-The [DP105F frame](../dp105f.md) keeps redundant copies in the microSD boot gap.
+U-Boot keeps three variables in SPI flash on ROCK64 or in redundant environment copies in the boot gap
+on CM3 eMMC and [DP105F](../dp105f.md) microSD.
 
 | Variable      | Purpose                            | Example |
 |---------------|------------------------------------|---------|
@@ -123,37 +123,30 @@ saved it, so a newer U-Boot's defaults apply only once that environment is reset
 `/boot` is slot A's boot partition, which RAUC overwrites while slot B runs, and RAUC refuses to install to a mounted
 slot. Its fstab entry uses `noauto`. During initial provisioning `first-boot.sh` mounts it read-only to read
 `/boot/config.toml` and unmounts it. On DP105F, `kiosk-seed.service` first reads WiFi and dashboard settings
-through its own read-only mount. The frame retries interrupted provisioning until the first-boot sentinel
-exists. Automounting would let services with `ProtectSystem=` keep slot A mounted during updates.
+through its own read-only mount. Automounting would let services with `ProtectSystem=` keep slot A
+mounted during updates.
 
 ## Health Check Details
 
-After first boot, `os-verification.service` (`scripts/os-verification.sh`) checks the local role. The
-[DP105F kiosk](../dp105f.md) requires Cage, the wireless supplicant, networkd and resolved in place of
-the gateway's dnsmasq, LAN address and LAN apply checks. Both roles retain chrony, firewall application,
-WAN interface, required units, stability and any bootloader watchdog checks. The gateway checks follow.
-
-1. **Services:** `dnsmasq` and `chronyd` are active, and `lan-gateway-apply.service` and
-   `provisioned-firewall-inbound.service` completed without failing.
-2. **WAN:** the `wan` interface exists and its networkd configuration has not failed. A missing WAN address only
-   warns, so an upstream outage does not roll back a working image.
-3. **LAN:** the `lan` interface has the provisioned LAN gateway address.
-4. **Required units:** every unit listed in `/data/config/health-required.json` is active.
-5. **Stability:** all of the above keep passing for 60 seconds, checked every 5 seconds, which catches restart loops.
-
-When everything passes, the service runs `rauc status mark-good`, which resets the slot's counter and commits it. It
-does this on every healthy boot, not only after an update, because U-Boot spends a try on every boot.
+On every boot after provisioning, `os-verification.service` checks the booted RAUC slot and runs the
+[role and application checks](../code-reference/scripts.md#os-verificationsh). It repeats them every
+5 seconds for 60 seconds. A failure leaves the slot unconfirmed. Success runs `rauc status mark-good`
+to restore the try counter, since U-Boot spends a try on every boot.
 
 ## First Boot Exception
 
-On first boot, `first-boot.service` imports and validates the configuration and checks required applications.
-With RAUC enabled, the DP105F also checks the kiosk, wireless supplicant, networkd and resolved every
-5 seconds for 60 seconds, then rechecks required applications before confirming the slot. A failed check
-leaves the slot unconfirmed and provisioning eligible for retry. The frame can pass without WiFi association,
-a DHCP lease or a reachable dashboard.
+`first-boot.service` owns confirmation until it writes `/data/.completed_first_boot`. Recovery keeps
+an imported initial configuration when `/data/config/config.toml` exists. First boot reuses that file
+if valid, including after an activation failure. Otherwise it looks for a seed, then falls back to the
+bootstrap console. Gateways consult boot A only on a fresh flash. The [DP105F](../dp105f.md) can
+consult boot A on every incomplete first boot. Its separate `kiosk-seed.service` preserves nonempty
+WiFi and dashboard files and requires a nonempty WiFi file.
 
-After these checks, `first-boot.service` marks the slot good if RAUC is enabled, then writes
-`/data/.completed_first_boot`. Every later boot uses the full health check.
+Both roles apply users, synchronize Quadlets and check required applications. With RAUC enabled,
+the kiosk also runs the same sustained checks as on later boots, including required applications
+at every sample. WiFi association, a lease, a LAN adapter and dashboard reachability are optional.
+Only after all checks pass does first boot mark the slot good (when RAUC is enabled) and write
+the sentinel. Failure leaves provisioning eligible for retry.
 
 ## Watchdog Integration
 

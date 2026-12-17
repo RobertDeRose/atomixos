@@ -1,5 +1,4 @@
-# LAN gateway services: DHCP server (dnsmasq) and NTP server (chrony).
-# The Rock64 acts as DHCP and NTP server for isolated LAN devices.
+# All roles retain the management address. Only gateways serve LAN clients.
 {
   config,
   lib,
@@ -8,6 +7,7 @@
 }:
 
 let
+  gateway = config.atomixos.role == "gateway";
   lanDefaults = builtins.fromJSON (builtins.readFile ../defaults/lan.json);
   gatewayHosts = builtins.concatStringsSep " " (
     [ lanDefaults.gateway_ip ] ++ lanDefaults.gateway_aliases
@@ -28,7 +28,17 @@ in
 {
   # ── DHCP server via dnsmasq ──────────────────────────────────────────────────
 
-  services.dnsmasq = {
+  # The immutable root cannot provide the mount namespaces used by dnsmasq.
+  systemd.services.dnsmasq = lib.mkIf gateway {
+    serviceConfig = {
+      ProtectSystem = lib.mkForce false;
+      ProtectHome = lib.mkForce false;
+      PrivateTmp = lib.mkForce false;
+    };
+  };
+  systemd.tmpfiles.rules = lib.optional gateway "d /var/lib/dnsmasq 0755 dnsmasq dnsmasq -";
+
+  services.dnsmasq = lib.mkIf gateway {
     enable = true;
     # We intentionally run dnsmasq as LAN-only DHCP/DNS authority. Avoid the
     # module's default resolv-file flag, which is ignored when no-resolv is set.
@@ -66,15 +76,9 @@ in
       # The kernel writes the RTC, so chronyd never holds /dev/rtc open.
       rtcsync
 
-      # Sync from provisioned WAN NTP servers and serve time to LAN devices.
       include /etc/atomixos/chrony-lan.conf
-
-      # Deny all other clients
       deny all
-
-      # If we lose upstream NTP, still serve time to LAN
-      # (using our own clock as fallback)
-      local stratum 10
+      ${if gateway then "local stratum 10" else "port 0"}
     '';
   };
 
@@ -83,30 +87,34 @@ in
     Address=${lanDefaults.gateway_cidr}
   '';
 
-  environment.etc."dnsmasq.d/atomixos-lan.conf".text = ''
-    dhcp-range=${lanDefaults.dhcp_start},${lanDefaults.dhcp_end},${lanDefaults.netmask},24h
-    dhcp-option=3,${lanDefaults.gateway_ip}
-    dhcp-option=6,${lanDefaults.gateway_ip}
-    dhcp-option=42,${lanDefaults.gateway_ip}
-    domain=${lanDefaults.domain}
-    expand-hosts
-    addn-hosts=/etc/atomixos/dnsmasq-hosts
-    local=/${lanDefaults.domain}/
-    log-dhcp
-  '';
+  environment.etc."dnsmasq.d/atomixos-lan.conf" = lib.mkIf gateway {
+    text = ''
+      dhcp-range=${lanDefaults.dhcp_start},${lanDefaults.dhcp_end},${lanDefaults.netmask},24h
+      dhcp-option=3,${lanDefaults.gateway_ip}
+      dhcp-option=6,${lanDefaults.gateway_ip}
+      dhcp-option=42,${lanDefaults.gateway_ip}
+      domain=${lanDefaults.domain}
+      expand-hosts
+      addn-hosts=/etc/atomixos/dnsmasq-hosts
+      local=/${lanDefaults.domain}/
+      log-dhcp
+    '';
+  };
 
-  environment.etc."atomixos/dnsmasq-hosts".text = ''
-    ${gatewayHosts} ${
-      builtins.concatStringsSep " " (
-        map (alias: "${alias}.${lanDefaults.domain}") lanDefaults.gateway_aliases
-      )
-    }
-  '';
+  environment.etc."atomixos/dnsmasq-hosts" = lib.mkIf gateway {
+    text = ''
+      ${gatewayHosts} ${
+        builtins.concatStringsSep " " (
+          map (alias: "${alias}.${lanDefaults.domain}") lanDefaults.gateway_aliases
+        )
+      }
+    '';
+  };
 
   environment.etc."atomixos/chrony-lan.conf".text = ''
     # Managed at runtime by lan-gateway-apply.
     ${ntpServers}
-    allow ${lanDefaults.subnet_cidr}
+    ${lib.optionalString gateway "allow ${lanDefaults.subnet_cidr}"}
   '';
 
   environment.etc."atomixos/lan-defaults.json".source = ../defaults/lan.json;
@@ -130,6 +138,7 @@ in
     ];
 
     environment = {
+      ATOMIXOS_ROLE = config.atomixos.role;
       ATOMIXOS_BOOTSTRAP_TRANSPORT = bootstrapTransport;
       ATOMIXOS_WAN_INTERFACE = config.atomixos.network.wanInterface;
       ATOMIXOS_LAN_INTERFACE = config.atomixos.network.lanInterface;

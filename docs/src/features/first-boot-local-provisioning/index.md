@@ -8,7 +8,7 @@ the first slot. The [design record](design.md) describes the provisioning contra
 
 - A freshly flashed image prefers `/boot/config.toml`, then USB media, then the bootstrap console.
 - A reprovisioned gateway skips the stale boot-partition file and prefers USB before the console.
-- The [DP105F frame](../../dp105f.md) can read boot A again until first boot succeeds.
+- For the DP105F, see [first-boot exceptions](../../architecture/update-rollback.md#first-boot-exception).
 - **Operators** can upload or paste a configuration in the console and download the accepted file.
 - Provisioning must set up admin SSH access, required services, and health requirements before the slot is confirmed.
 - After provisioning, the gateway console listens only on the configured LAN address.

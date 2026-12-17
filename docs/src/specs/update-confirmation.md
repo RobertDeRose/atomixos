@@ -7,8 +7,9 @@ Acceptance contract for the local health check that commits a slot. The exact ch
 
 ### Local health-check service
 
-`os-verification.service` runs on every boot except the first and checks that the system is healthy before committing
-the RAUC slot. The check needs no external server.
+`os-verification.service` runs on every boot after provisioning and checks that the system is healthy before committing
+the RAUC slot. The check needs no external server. For a RAUC kiosk, `first-boot.service` also runs
+the sustained checks [before initial confirmation](../architecture/update-rollback.md#first-boot-exception).
 
 #### Scenario: Health check runs on an update boot
 
@@ -24,17 +25,29 @@ service failures, network regressions, and failed required units.
 
 #### Scenario: Restart loop detected
 
-- Given `dnsmasq.service` passes the first check
-- But it crashes and restarts during the 60-second window
+- Given a gateway’s `dnsmasq.service` passes the first check
+- But a sample finds it inactive during the 60-second window
 - Then the sustained check fails
 - And the slot is not committed
 
 #### Scenario: Network or required-unit regression detected
 
-- Given `wan`, `lan`, and the provisioned required units pass the first check
+- Given a gateway’s `wan`, `lan`, and the provisioned required units pass the first check
 - But one of them fails during the 60-second window
 - Then the sustained check fails
 - And the slot is not committed
+
+#### Scenario: A kiosk is healthy without wired LAN
+
+- Given a kiosk with a managed WiFi uplink but no lease, LAN adapter or reachable dashboard
+- When the kiosk session, supplicant, networkd, resolved and common checks stay healthy
+- Then confirmation succeeds without dnsmasq or a LAN address
+
+#### Scenario: A kiosk fails during initial confirmation
+
+- Given a provisioned seed on a RAUC kiosk with no completion sentinel
+- When a sample finds a required application inactive, a role service down or the required watchdog unheld
+- Then first boot neither marks the slot good nor writes the sentinel
 
 ### Successful confirmation commits the slot
 
@@ -62,6 +75,12 @@ reboots exhaust the slot.
 The WAN check fails when `wan` is missing or networkd reports its configuration as failed, because committing that image
 would strand a device that is updated over WAN. A missing WAN address only warns: it usually means a cable, ISP, or DHCP
 outage, which must not roll back a working image.
+
+#### Scenario: Kiosk uplink is unmanaged
+
+- Given the kiosk radio exists but networkd omits it or reports `unmanaged`
+- When first boot or a later boot checks WAN
+- Then verification fails and the slot stays unconfirmed
 
 #### Scenario: WAN outage during an update boot
 

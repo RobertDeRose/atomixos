@@ -39,6 +39,9 @@ From the repository root, run the provisioning and repository tests together:
 uv run --project scripts/atomixos_provision --extra dev pytest scripts/atomixos_provision/tests tests
 ```
 
+`tests/test_kiosk_role.py` covers frame seed retries, first-boot and update checks, and display selection.
+`tests/test_chainload_img.py` checks the Android v0 wrapper, U-Boot relocation size and malformed inputs.
+
 The release-promotion tests create temporary local Git remotes. They check initial publication, fast-forwarding the
 validated commit while development advances, reruns, conflicting tags, divergent history, and atomic rejection.
 They do not publish to GitHub or require release credentials.

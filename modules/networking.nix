@@ -162,11 +162,9 @@ in
         Name = cfg.lanInterface;
       };
       networkConfig = {
-        DHCPServer = false; # dnsmasq handles DHCP
+        DHCPServer = false; # Gateways use dnsmasq.
         IPv6AcceptRA = false;
-        # The LAN USB NIC may be unplugged at boot. Keep the interface configured
-        # without carrier so the gateway IP from the 20-lan drop-in managed by
-        # lan-gateway-apply is still present for dnsmasq/chrony when clients appear.
+        # Keep the management address available when a cable is connected after boot.
         ConfigureWithoutCarrier = true;
       };
     };

@@ -21,7 +21,8 @@ defaults/
 schemas/
   config.schema.json               JSON Schema for the runtime config.toml
 
-dts/                               Device-tree overlays (internal and external watchdog paths)
+dts/                               Watchdog overlays
+firmware/dp105f/                   Local frame inputs and firmware requirements
 
 loaders/                           Rockchip Maskrom loader for the CM3, its SHA256SUMS, and the rkbin license
 
@@ -32,7 +33,7 @@ modules/
   hardware-rock64.nix              RK3328 kernel options, device tree, SPI U-Boot env, RAUC slot devices
   hardware-cm3.nix                 Radxa CM3 IO (RK3566) kernel options, device tree, eMMC paths, U-Boot env location
   hardware-dp105f.nix              RK3326 hardware and microSD A/B slots
-  kiosk-dp105f.nix                 Kiosk settings, WiFi association and local dashboard session
+  kiosk-dp105f.nix                 Kiosk settings, seed service and dashboard session
   hardware-rockchip.nix            Settings shared by the Rockchip board modules
   hardware-qemu.nix                QEMU aarch64-virt target for testing
   networking.nix                   NIC naming (.link files), wan/lan networkd config
@@ -53,15 +54,19 @@ nix/
   uboot.nix                        Rock64 U-Boot (SPI env, RAUC bootmeth, UMS)
   uboot-cm3.nix                    Radxa CM3 IO U-Boot (redundant eMMC env, RAUC bootmeth, UMS)
   uboot-dp105f.nix                 Mainline U-Boot for the stock Android boot chain
-  dp105f-env.nix                   Redundant microSD environment settings for U-Boot and Linux
+  uboot-mmc.nix                    Shared CM3 and DP105F environment and boot policy
+  provision-cli.nix                Provisioning CLI package for activation and verification
+  verification.nix                 Shared health check script, environment and dependencies
   dp105f-input.nix                 Select individual owner-provided files outside the Git snapshot
   dp105f-firmware.nix              RK915 and optional Silead firmware
+  build-chainload-img.py           Android v0 image assembler and arm64 header fix-up
   chainload-dp105f.nix             Separate Android boot image packaging
+  dts/                             Frame device tree sources
   dtb-dp105f.nix                   Compile the board tree against the selected kernel
   rk915.nix                        Out-of-tree WiFi driver
   uboot-start-ums.nix              Shared U-Boot PREBOOT for START_UMS recovery
   uboot-sandbox.nix                U-Boot sandbox binary for running boot scripts on the build host
-  patches/                         Source patches applied to board packages (CM3 U-Boot watchdog clock)
+  patches/                         U-Boot and kernel source patches for board packages
   rtl815x-firmware.nix             Realtek USB NIC firmware blobs for Rockchip boards
   boot-partition.nix               Shared boot-slot vfat derivation
   squashfs.nix                     Squashfs image derivation (closureInfo + mksquashfs)
@@ -70,8 +75,15 @@ nix/
   image.nix                        Shared GPT image builder with optional raw loaders
   tests/                           Evaluation, command, and NixOS VM integration tests
 
+tests/                             Repository Python tests, including kiosk and chain-load checks
+
 scripts/
   nix-with-build-config.sh         Fixed-path local override wrapper for Nix commands
+  boards.txt                       Physical board names
+  boards.sh                        Shared build and flash board validation
+  build-artifact.sh                Single-output builds on the host or in Lima
+  kiosk-launcher.py                Display selection, rotation and Chromium startup
+  kiosk-seed.sh                    Frame WiFi and dashboard import
   build.sh                         Preflighted atomic retained-artifact build, per board
   run-e2e-check.sh                 Shared E2E architecture, Lima, and Nix launcher
   build-squashfs.sh                Squashfs build template (Nix derivation)

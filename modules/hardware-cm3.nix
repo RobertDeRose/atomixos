@@ -59,23 +59,11 @@ in
     config.atomixos.watchdog.enableHardware && config.atomixos.watchdog.backend == "external"
   ) "CM3 IO has no external watchdog; using the internal RK3566 watchdog (fe600000).";
 
-  # Same stripped kernel as the ROCK64, plus the RK3566 drivers above.
-  boot.kernelPackages = pkgs.linuxPackagesFor (
-    pkgs.linux_latest.override {
-      enableCommonConfig = false;
-      autoModules = false;
-      ignoreConfigErrors = true;
-    }
-  );
   boot.kernelPatches = [
     {
       name = "cm3-stripped";
       patch = null;
-      structuredExtraConfig =
-        kernelConfig.baseKernelConfig
-        // kernelConfig.optionalKernelConfig
-        // kernelConfig.rockchipKernelConfig
-        // cm3KernelConfig;
+      structuredExtraConfig = kernelConfig.rockchip // cm3KernelConfig;
     }
   ];
   hardware.deviceTree = {
@@ -96,33 +84,13 @@ in
   # The first 16 MiB contains Rockchip SPL, U-Boot, and redundant environments;
   # hardware-rockchip.nix keeps systemd-repart from trimming it.
   boot.initrd.systemd.repart.device = emmc;
-  fileSystems."/boot" = {
-    device = "${emmc}p1";
-    fsType = "vfat";
-  };
-  fileSystems."/data".device = lib.mkForce "${emmc}p5";
-
-  # The U-Boot environment is in the eMMC user area; two 32KiB copies avoid
-  # losing the RAUC slot state during an interrupted write.
-  environment.etc."fw_env.config".text = ''
-    ${emmc} 0x3F8000 0x8000
-    ${emmc} 0x3F0000 0x8000
-  '';
+  environment.etc."fw_env.config".text = (import ../nix/uboot-mmc.nix).fwEnvConfig emmc;
   environment.systemPackages = [
     config.atomixos.ubootEnvTools
     pkgs.i2c-tools
   ];
 
-  atomixos.rauc = {
-    enable = lib.mkDefault true;
-    compatible = "radxa-cm3-io";
-    slots = {
-      boot0 = "${emmc}p1";
-      boot1 = "${emmc}p3";
-      rootfs0 = "${emmc}p2";
-      rootfs1 = "${emmc}p4";
-    };
-  };
+  atomixos.rauc.compatible = "radxa-cm3-io";
 
   # The onboard RK3566 GMAC1 is the WAN port.
   atomixos.network.wanLinkMatch.Path = "platform-fe010000.ethernet";

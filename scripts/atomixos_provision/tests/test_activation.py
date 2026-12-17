@@ -830,3 +830,10 @@ class TestCompleteReapply:
         assert any(
             "rollback activation/health failed: web.service" in failure for failure in failures
         )
+
+@pytest.mark.parametrize("manifest", ['["edgeproxy"', '["edgeproxy", 7]', '{}', '[""]'])
+def test_invalid_required_manifest_blocks_health(tmp_path, manifest):
+    """A broken service manifest cannot silently disable slot health checks."""
+    (tmp_path / "health-required.json").write_text(manifest)
+    with pytest.raises(ValueError, match="Invalid required unit manifest"):
+        check_required_services(tmp_path)

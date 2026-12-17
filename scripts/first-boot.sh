@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# First-boot initialization — runs once on initial device boot.
-#
-# Confirm the initial slot after provisioning and any local kiosk checks.
-# Later boots use the full os-verification service.
+# Retry until /data/.completed_first_boot exists. Initial activation owns slot
+# confirmation because required applications must be provisioned and pulled first.
 set -euo pipefail
 
 log() { echo "[first-boot] $*"; }
@@ -113,8 +111,7 @@ find_usb_config() {
 BOOT_SEED_MOUNTED=0
 
 # Returns 0 with a seed, 1 without one, and 2 when the configured /boot cannot
-# be mounted. A fresh flash is seen only once, so a seed hidden by a failed
-# mount must stop discovery instead of falling through to another source.
+# be mounted. A failed mount must never hide a seed and select another source.
 open_boot_seed() {
 	local boot_dir="${BOOT_CONFIG_PATH%/*}"
 	local attempt
@@ -127,7 +124,7 @@ open_boot_seed() {
 			[ "$attempt" -lt 3 ] && sleep 1
 		done
 		if [ "$BOOT_SEED_MOUNTED" != 1 ]; then
-			log "ERROR: could not mount $boot_dir to read the fresh-flash seed"
+			log "ERROR: could not mount $boot_dir to read the provisioning seed"
 			return 2
 		fi
 	fi
@@ -207,7 +204,7 @@ sync_quadlet_units() {
 require_healthy_apps() {
 	if ! first-boot-provision check-health "$CONFIG_ROOT"; then
 		log "ERROR: required provisioned services are not healthy"
-		exit 1
+		return 1
 	fi
 }
 
@@ -271,13 +268,15 @@ trap close_boot_seed EXIT
 
 BOOT_SLOT="$(current_boot_slot || true)"
 
+IMPORTED_SEED=0
 SEED_PATH=""
 if has_valid_provisioning; then
 	log "Using existing provisioned config from $CONFIG_TOML"
 else
-	find_seed
+	find_seed || exit 1
 	if [ -n "$SEED_PATH" ]; then
 		import_seed_config "$SEED_PATH"
+		IMPORTED_SEED=1
 	else
 		bootstrap_web_console
 	fi
@@ -288,9 +287,9 @@ if ! apply_managed_users; then
 	log "ERROR: failed to apply managed users"
 	exit 1
 fi
-sync_quadlet_units
-require_healthy_apps
-if [ -n "$SEED_PATH" ]; then
+sync_quadlet_units || exit 1
+require_healthy_apps || exit 1
+if [ "$IMPORTED_SEED" = 1 ]; then
 	ATOMIXOS_PROVISION_WORKER_ACTIVE=1 first-boot-provision complete-initial "$CONFIG_ROOT"
 fi
 
@@ -305,10 +304,8 @@ if [ "$RAUC_ENABLED" = "1" ]; then
 		exit 1
 	fi
 
-	if [[ -n ${ATOMIXOS_KIOSK_HEALTH_CHECK:-} ]]; then
-		"$ATOMIXOS_KIOSK_HEALTH_CHECK" --check-kiosk-services
-		# Required apps can stop during the sustained kiosk check.
-		require_healthy_apps
+	if [[ -n ${ATOMIXOS_FIRST_BOOT_VERIFY:-} ]]; then
+		"$ATOMIXOS_FIRST_BOOT_VERIFY" --no-commit
 	fi
 	ensure_rauc_env
 

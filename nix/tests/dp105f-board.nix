@@ -8,13 +8,21 @@ let
   inherit (pkgs) lib;
   dp105f = self.nixosConfigurations.dp105f.config;
   uboot = self.packages.${pkgs.stdenv.hostPlatform.system}.dp105f.uboot;
-  inherit (import ./uboot-settings.nix { inherit lib uboot; }) ubootConfig enabledSettings;
+  inherit
+    (import ./uboot-settings.nix {
+      inherit lib uboot;
+      board = dp105f;
+    })
+    ubootConfig
+    fwEnvLines
+    checkSettings
+    ;
   # The PX30 watchdog counts 100,000 ticks per millisecond at 100 MHz.
   watchdogTicks = (lib.toInt (ubootConfig "WATCHDOG_TIMEOUT_MSECS")) * 100000;
-  fwEnvConfig = dp105f.environment.etc."fw_env.config".text;
-  fwEnvLines = builtins.filter (line: line != "") (map lib.trim (lib.splitString "\n" fwEnvConfig));
   kernel = dp105f.boot.kernelPackages.kernel;
-  rk915 = dp105f.boot.kernelPackages.rk915;
+  rk915 = lib.findFirst (
+    m: (m.pname or "") == "rk915"
+  ) (throw "Missing RK915 module") dp105f.boot.extraModulePackages;
   kiosk = dp105f.systemd.services.kiosk.serviceConfig;
 in
 assert
@@ -54,7 +62,7 @@ assert ubootConfig "POSITION_INDEPENDENT" == "y";
 assert ubootConfig "OF_EMBED" == "y";
 assert ubootConfig "DM_PMIC" == "n";
 assert ubootConfig "REGULATOR_RK8XX" == "n";
-# PREBOOT and boot.cmd run `ums` for START_UMS recovery on every board.
+# PREBOOT exposes the SD card for START_UMS recovery.
 assert ubootConfig "CMD_USB_MASS_STORAGE" == "y";
 assert ubootConfig "USB_GADGET_DWC2_OTG" == "y";
 assert ubootConfig "FAT_WRITE" == "y";
@@ -68,7 +76,6 @@ assert ubootConfig "BOOTMETH_RAUC_PARTITIONS" == "\"1,2 3,4\"";
 assert ubootConfig "WATCHDOG_AUTOSTART" == "y";
 # Round up to the last DesignWare step (2^31 ticks) without overflowing.
 assert watchdogTicks > 1073741824 && watchdogTicks <= 2147483648;
-assert builtins.elem rk915 dp105f.boot.extraModulePackages;
 assert lib.hasInfix "ff1e0000.watchdog" dp105f.services.udev.extraRules;
 assert lib.hasInfix "backlight" dp105f.services.udev.extraRules;
 assert builtins.any (p: (p.pname or "") == "brightnessctl") dp105f.environment.systemPackages;
@@ -78,8 +85,27 @@ assert builtins.elem "first-boot.service" dp105f.systemd.services.kiosk-seed.req
 assert dp105f.systemd.services.first-boot.environment.ATOMIXOS_RETRY_BOOT_SEED == "1";
 assert dp105f.systemd.services.first-boot.environment.ATOMIXOS_WAN_INTERFACE == "wan";
 assert
-  dp105f.systemd.services.first-boot.environment.ATOMIXOS_KIOSK_HEALTH_CHECK
+  dp105f.systemd.services.first-boot.environment.ATOMIXOS_FIRST_BOOT_VERIFY
   == toString dp105f.systemd.services.os-verification.serviceConfig.ExecStart;
+assert dp105f.atomixos.role == "kiosk";
+assert !dp105f.services.dnsmasq.enable;
+assert !(dp105f.systemd.services ? dnsmasq);
+assert !(dp105f.environment.etc ? "atomixos/dnsmasq-hosts");
+assert !(dp105f.environment.etc ? "dnsmasq.d/atomixos-lan.conf");
+assert lib.hasInfix "port 0" dp105f.services.chrony.extraConfig;
+assert dp105f.systemd.services.first-boot.environment.ATOMIXOS_REQUIRE_WATCHDOG == "1";
+assert
+  dp105f.systemd.services.first-boot.environment.ATOMIXOS_VERIFY_SERVICES
+  == dp105f.systemd.services.os-verification.environment.ATOMIXOS_VERIFY_SERVICES;
+assert builtins.all (unit: builtins.elem unit dp105f.atomixos.verification.services) [
+  "kiosk.service"
+  "wpa_supplicant-wan.service"
+  "systemd-networkd.service"
+  "systemd-resolved.service"
+];
+assert lib.hasInfix
+  ''ATTRS{name}=="silead_ts", ENV{WL_OUTPUT}="${dp105f.atomixos.kiosk.display.output}"''
+  dp105f.services.udev.extraRules;
 assert kiosk.User == "kiosk";
 assert dp105f.users.groups ? kiosk;
 assert dp105f.users.users.kiosk.group == "kiosk";
@@ -91,19 +117,9 @@ assert dp105f.systemd.services.os-verification.environment.ATOMIXOS_VERIFICATION
 pkgs.runCommand "test-dp105f-board"
   {
     nativeBuildInputs = [ pkgs.dtc ];
-    passAsFile = [ "enabledSettings" ];
-    enabledSettings = lib.concatLines enabledSettings;
   }
   ''
-    while IFS= read -r setting; do
-      grep -qxF -- "$setting" ${uboot}/u-boot.config || {
-        echo "Missing U-Boot setting: $setting" >&2
-        exit 1
-      }
-    done <"$enabledSettingsPath"
-    if grep -E '^CONFIG_(DM_PMIC|REGULATOR_RK8XX|ENV_IS_IN_FAT|SPL_WATCHDOG|SPL_WDT)=y' ${uboot}/u-boot.config; then
-      exit 1
-    fi
+    ${checkSettings}
 
     # The embedded U-Boot tree and the Linux DTB use opposite SD numbering.
     ubootDtb=${uboot}/u-boot.dtb
