@@ -8,8 +8,9 @@ Acceptance contract for the local health check that commits a slot. The exact ch
 ### Local health-check service
 
 `os-verification.service` runs on every boot after provisioning and checks that the system is healthy before committing
-the RAUC slot. The check needs no external server. For a RAUC kiosk, `first-boot.service` also runs
-the sustained checks [before initial confirmation](../architecture/update-rollback.md#first-boot-exception).
+the RAUC slot. The check needs no external server. When `atomixos.verification.onFirstBoot` is enabled,
+`first-boot.service` also runs the sustained checks
+[before initial confirmation](../architecture/update-rollback.md#first-boot-exception).
 
 #### Scenario: Health check runs on an update boot
 
@@ -46,7 +47,7 @@ service failures, network regressions, and failed required units.
 #### Scenario: A kiosk fails during initial confirmation
 
 - Given a provisioned seed on a RAUC kiosk with no completion sentinel
-- When a sample finds a required application inactive, a role service down or the required watchdog unheld
+- When a sample finds a required application or service inactive, or the required watchdog unheld
 - Then first boot neither marks the slot good nor writes the sentinel
 
 ### Successful confirmation commits the slot
@@ -73,8 +74,9 @@ reboots exhaust the slot.
 ### WAN check separates regressions from outages
 
 The WAN check fails when `wan` is missing or networkd reports its configuration as failed, because committing that image
-would strand a device that is updated over WAN. A missing WAN address only warns: it usually means a cable, ISP, or DHCP
-outage, which must not roll back a working image.
+would strand a device that is updated over WAN. With `atomixos.verification.requireManagedWan` enabled,
+networkd must also list and manage the interface. A missing address alone triggers a warning because a cable,
+ISP or DHCP outage must not roll back a working image.
 
 #### Scenario: Kiosk uplink is unmanaged
 

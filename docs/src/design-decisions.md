@@ -175,7 +175,7 @@ diagnostics written in larger batches.
 | eMMC wear                       | `/data` uses f2fs; root slots are written only during updates; logs are batched              |
 | U-Boot environment corruption   | SPI flash on Rock64 or redundant copies in the MMC gap on CM3 and DP105F                     |
 | Root slot too small             | The closure is kept small, and the build checks the squashfs against the slot size           |
-| No application health list      | Slot verification always runs common and role-specific checks                                |
+| No application health list      | Slot verification always runs common checks and those declared by modules                    |
 | A provisioned application fails | Key-only SSH, the Nixstasis client, and serial recovery live in the image, not in containers |
 | No delta updates                | Full-image updates cost more bandwidth but cannot leave a partial state                      |
 | No automatic WAN SSH            | Deliberate: an operator must create the flag file                                            |

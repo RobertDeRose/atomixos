@@ -122,14 +122,14 @@ saved it, so a newer U-Boot's defaults apply only once that environment is reset
 
 `/boot` is slot A's boot partition, which RAUC overwrites while slot B runs, and RAUC refuses to install to a mounted
 slot. Its fstab entry uses `noauto`. During initial provisioning `first-boot.sh` mounts it read-only to read
-`/boot/config.toml` and unmounts it. On DP105F, `kiosk-seed.service` first reads WiFi and dashboard settings
-through its own read-only mount. Automounting would let services with `ProtectSystem=` keep slot A
-mounted during updates.
+`/boot/config.toml` and unmounts it. On DP105F, `wifi-seed.service` and `kiosk-seed.service`
+each use a private read-only mount for their own file and release it on exit.
+Automounting would let services with `ProtectSystem=` keep slot A mounted during updates.
 
 ## Health Check Details
 
 On every boot after provisioning, `os-verification.service` checks the booted RAUC slot and runs the
-[role and application checks](../code-reference/scripts.md#os-verificationsh). It repeats them every
+[service, network and application checks](../code-reference/scripts.md#os-verificationsh). It repeats them every
 5 seconds for 60 seconds. A failure leaves the slot unconfirmed. Success runs `rauc status mark-good`
 to restore the try counter, since U-Boot spends a try on every boot.
 
@@ -139,12 +139,13 @@ to restore the try counter, since U-Boot spends a try on every boot.
 an imported initial configuration when `/data/config/config.toml` exists. First boot reuses that file
 if valid, including after an activation failure. Otherwise it looks for a seed, then falls back to the
 bootstrap console. Gateways consult boot A only on a fresh flash. The [DP105F](../dp105f.md) can
-consult boot A on every incomplete first boot. Its separate `kiosk-seed.service` preserves nonempty
-WiFi and dashboard files and requires a nonempty WiFi file.
+consult boot A on every incomplete first boot. The [frame seed rules](../dp105f.md#configure-wifi-and-the-dashboard)
+cover the required WiFi configuration and optional dashboard URL.
 
-Both roles apply users, synchronize Quadlets and check required applications. With RAUC enabled,
-the kiosk also runs the same sustained checks as on later boots, including required applications
-at every sample. WiFi association, a lease, a LAN adapter and dashboard reachability are optional.
+All boards apply users, synchronize Quadlets and check required applications. With RAUC and
+[`onFirstBoot`](../code-reference/modules.md#os-verificationnix) enabled, the frame also runs the same
+sustained checks as on later boots, including required applications at every sample. WiFi association,
+a lease, a LAN adapter and dashboard reachability are optional.
 Only after all checks pass does first boot mark the slot good (when RAUC is enabled) and write
 the sentinel. Failure leaves provisioning eligible for retry.
 

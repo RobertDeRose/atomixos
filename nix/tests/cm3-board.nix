@@ -124,7 +124,8 @@ assert cm3.services.dnsmasq.enable;
 assert !cm3.atomixos.verification.onFirstBoot;
 assert cm3.systemd.services.lan-gateway-apply.environment.ATOMIXOS_LAN_SERVE_CLIENTS == "1";
 assert
-  cm3.systemd.services.os-verification.environment.ATOMIXOS_VERIFY_SERVICES == "dnsmasq.service";
+  cm3.systemd.services.os-verification.environment.ATOMIXOS_VERIFY_SERVICES
+  == "chronyd.service dnsmasq.service";
 assert
   cm3.systemd.services.os-verification.environment.ATOMIXOS_LAN_APPLY_UNIT
   == "lan-gateway-apply.service";

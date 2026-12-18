@@ -166,7 +166,7 @@ bootstrap_web_console() {
 		if has_valid_provisioning; then
 			return 0
 		fi
-		sleep 1 || return 1
+		sleep 1
 	done
 }
 
@@ -192,7 +192,7 @@ sync_quadlet_units() {
 			fi
 		fi
 	else
-		mkdir -p "$QUADLET_ACTIVE_DIR"
+		mkdir -p "$QUADLET_ACTIVE_DIR" || return 1
 		if ! first-boot-provision sync-quadlet "$CONFIG_ROOT" "$QUADLET_ACTIVE_DIR" "$APP_RUNTIME_QUADLET_DIR"; then
 			if has_required_units; then
 				log "ERROR: quadlet sync failed with required provisioned units"
@@ -270,6 +270,7 @@ trap close_boot_seed EXIT
 
 BOOT_SLOT="$(current_boot_slot || true)"
 
+# Calling a step with || disables errexit inside it. Each step must propagate its own failures.
 IMPORTED_SEED=0
 SEED_PATH=""
 if has_valid_provisioning; then

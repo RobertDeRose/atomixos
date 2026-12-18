@@ -8,10 +8,6 @@
 let
   cfg = config.atomixos.kiosk;
   dashboard = "/data/kiosk/dashboard.url";
-  seedConsumers = [
-    "first-boot.service"
-    "kiosk.service"
-  ];
 
   browser = pkgs.writeShellScript "kiosk-chromium" ''
     exec ${pkgs.python3Minimal}/bin/python3 ${../scripts/kiosk-launcher.py} \
@@ -79,29 +75,12 @@ in
     systemd.tmpfiles.rules = [
       "z ${dashboard} 0640 root kiosk -"
     ];
-    # Repart may already have created boot B when provisioning is interrupted.
-    # Retry both sets of FAT seeds until first-boot records success on /data.
-    systemd.services.first-boot.environment.ATOMIXOS_RETRY_BOOT_SEED = "1";
-    systemd.services.kiosk-seed = {
-      description = "Import initial dashboard and WiFi settings";
-      before = seedConsumers;
-      requiredBy = seedConsumers;
-      unitConfig = {
-        ConditionPathExists = "!/data/.completed_first_boot";
-        RequiresMountsFor = [ "/data" ];
-      };
-      path = [
-        pkgs.coreutils
-        pkgs.util-linux
-      ];
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        PrivateMounts = true;
-      };
-      script = ''
-        exec ${pkgs.bash}/bin/bash ${../scripts/kiosk-seed.sh} ${dashboard}
-      '';
+    systemd.services.kiosk-seed = import ../nix/boot-seed.nix {
+      inherit pkgs;
+      target = dashboard;
+      group = "kiosk";
+      consumer = "kiosk.service";
+      required = false;
     };
 
     systemd.services.kiosk = {

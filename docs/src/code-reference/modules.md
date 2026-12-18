@@ -212,9 +212,9 @@ C-Link CL-RK3326-DP105F (Pastigio FRAME156). See the [frame guide](../dp105f.md)
 - Targets microSD (`/dev/mmcblk0`). Initrd requires an SD card on `ff370000.mmc` before repartitioning.
   `fw_env.config` points at the two [raw environment copies](derivations.md#uboot-mmcnix).
   Boot A uses a restrictive FAT mask to protect WiFi credentials.
-- Matches the WiFi uplink on `platform-ff380000.mmc`. The supplicant and seed importer share
-  `/data/kiosk/wpa_supplicant.conf`. The hardware module orders seed import before association
-  and requires the supplicant, networkd, resolved and a managed uplink during verification.
+- Matches the WiFi uplink on `platform-ff380000.mmc`. Before the supplicant and first boot start,
+  `wifi-seed.service` copies `wpa_supplicant.conf` from boot A to `/data/wifi/`.
+  Verification requires the supplicant, networkd, resolved and a managed uplink.
   The optional wired interface retains the management address.
 - Links the watchdog at `ff1e0000` to `/dev/watchdog-internal`, enables bootloader handoff checks
   and lets the `video` group adjust backlight brightness and power.
@@ -229,8 +229,9 @@ enables [sustained verification](#os-verificationnix) on first boot.
 | `display.rotation`            | `"90"`    | `normal`, `90`, `180` or `270` as a string              |
 | `display.output`              | `"DSI-1"` | Exact Wayland output name for the panel and touchscreen |
 
-`kiosk-seed.service` imports the [WiFi and dashboard seeds](../dp105f.md#configure-wifi-and-the-dashboard)
-before the supplicant, browser and first-boot service start. It releases boot A even when a copy fails.
+`kiosk-seed.service` imports the [optional dashboard URL](../dp105f.md#configure-wifi-and-the-dashboard)
+into `/data/kiosk/dashboard.url` before the kiosk and first boot start.
+
 The launcher prefers the configured connector and falls back to the first output reported by `wlr-randr`.
 The hardware module sets `WL_OUTPUT` for `silead_ts` through udev before Cage starts. This associates
 touch with the configured display so the compositor can apply rotation on top of the device tree's axis

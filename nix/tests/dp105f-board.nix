@@ -24,6 +24,18 @@ let
     m: (m.pname or "") == "rk915"
   ) (throw "Missing RK915 module") dp105f.boot.extraModulePackages;
   kiosk = dp105f.systemd.services.kiosk.serviceConfig;
+  verifiedUnits = lib.splitString " " dp105f.systemd.services.os-verification.environment.ATOMIXOS_VERIFY_SERVICES;
+  seedFor =
+    unit: consumer:
+    let
+      consumers = [
+        consumer
+        "first-boot.service"
+      ];
+    in
+    unit.unitConfig.ConditionPathExists == "!/data/.completed_first_boot"
+    && builtins.length unit.requiredBy == builtins.length consumers
+    && lib.all (name: builtins.elem name unit.before && builtins.elem name unit.requiredBy) consumers;
 in
 assert
   fwEnvLines == [
@@ -59,9 +71,8 @@ assert watchdogTicks > 1073741824 && watchdogTicks <= 2147483648;
 assert lib.hasInfix "ff1e0000.watchdog" dp105f.services.udev.extraRules;
 assert lib.hasInfix "backlight" dp105f.services.udev.extraRules;
 assert builtins.any (p: (p.pname or "") == "brightnessctl") dp105f.environment.systemPackages;
-assert
-  dp105f.systemd.services.kiosk-seed.unitConfig.ConditionPathExists == "!/data/.completed_first_boot";
-assert builtins.elem "first-boot.service" dp105f.systemd.services.kiosk-seed.requiredBy;
+assert seedFor dp105f.systemd.services.wifi-seed "wpa_supplicant-wan.service";
+assert seedFor dp105f.systemd.services.kiosk-seed "kiosk.service";
 assert dp105f.systemd.services.first-boot.environment.ATOMIXOS_RETRY_BOOT_SEED == "1";
 assert dp105f.systemd.services.first-boot.environment.ATOMIXOS_WAN_INTERFACE == "wan";
 assert
@@ -77,7 +88,8 @@ assert dp105f.systemd.services.first-boot.environment.ATOMIXOS_REQUIRE_WATCHDOG 
 assert
   dp105f.systemd.services.first-boot.environment.ATOMIXOS_VERIFY_SERVICES
   == dp105f.systemd.services.os-verification.environment.ATOMIXOS_VERIFY_SERVICES;
-assert builtins.all (unit: builtins.elem unit dp105f.atomixos.verification.services) [
+assert builtins.all (unit: builtins.elem unit verifiedUnits) [
+  "chronyd.service"
   "kiosk.service"
   "wpa_supplicant-wan.service"
   "systemd-networkd.service"
@@ -96,9 +108,7 @@ assert dp105f.atomixos.verification.onFirstBoot;
 assert dp105f.systemd.services.first-boot.environment.ATOMIXOS_REQUIRE_MANAGED_WAN == "1";
 assert dp105f.systemd.services.os-verification.environment.ATOMIXOS_LAN_APPLY_UNIT == "";
 assert dp105f.systemd.services.lan-gateway-apply.environment.ATOMIXOS_LAN_SERVE_CLIENTS == "0";
-assert builtins.elem "wpa_supplicant-wan.service" dp105f.systemd.services.kiosk-seed.requiredBy;
-assert builtins.elem dp105f.systemd.services.kiosk-seed.environment.ATOMIXOS_WIFI_CONFIG
-  dp105f.networking.wireless.extraConfigFiles;
+assert builtins.elem "/data/wifi/wpa_supplicant.conf" dp105f.networking.wireless.extraConfigFiles;
 
 pkgs.runCommand "test-dp105f-board"
   {

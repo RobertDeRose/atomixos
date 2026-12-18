@@ -97,11 +97,16 @@ These scripts run on the device, started by the systemd units in [NixOS Modules]
    missing boot environment and mark the current slot good.
 5. Write a timestamp to `/data/.completed_first_boot`.
 
-### kiosk-seed.sh and kiosk-launcher.py
+### import-boot-seed.sh
 
-`kiosk-seed.sh` copies [frame settings](../dp105f.md#configure-wifi-and-the-dashboard) from boot A
-to the WiFi path in `ATOMIXOS_WIFI_CONFIG` and the dashboard path passed as its argument.
-It unmounts the partition on exit, including after a failed copy.
+`nix/boot-seed.nix` runs `import-boot-seed.sh <target> <group> required|optional` once per
+[frame setting](../dp105f.md#configure-wifi-and-the-dashboard). A nonempty saved file takes precedence.
+Otherwise the script mounts boot A read-only, looks for a file with the target's basename and publishes
+a complete copy with mode `0640` and the requested group. A missing or empty source fails only a
+required import. The script releases its mount on exit, including after a failed copy.
+
+### kiosk-launcher.py
+
 Inside Cage, `kiosk-launcher.py` attempts the configured transform, reports the selected output
 or failure in the journal, validates the URL and starts Chromium. A missing or invalid URL opens
 `about:blank`. Failure to rotate does not prevent browser startup.
@@ -112,11 +117,12 @@ or failure in the journal, validates the URL and starts Chromium. A missing or i
 `--no-commit` to skip steps 1 and 6 while retaining the same checks.
 
 1. Read and validate the booted slot from RAUC status.
-2. Require chrony and all `ATOMIXOS_VERIFY_SERVICES` units. The gateway needs dnsmasq.
-   The kiosk needs Cage, the WiFi supplicant, networkd and resolved.
-3. Check firewall application and WAN presence. Failed networkd setup fails the check. On a kiosk,
-   unlisted or unmanaged WAN also fails. A missing address only warns. Gateways additionally require
-   successful LAN application and the configured LAN address.
+2. Require every unit in `ATOMIXOS_VERIFY_SERVICES` to stay active. Nix combines `chronyd.service`
+   with the units modules add to [`atomixos.verification.services`](modules.md#os-verificationnix).
+3. Check firewall application and WAN presence. Failed networkd setup fails verification. With
+   `requireManagedWan` (`ATOMIXOS_REQUIRE_MANAGED_WAN=1`), an unlisted or unmanaged uplink also fails.
+   A missing address only warns. When `lanApplyUnit` sets `ATOMIXOS_LAN_APPLY_UNIT`, check that unit
+   and require the configured LAN address.
 4. Run `first-boot-provision check-health` against `/data/config/activation-policy.json`, falling back
    to `health-required.json` when the policy is absent. Check required rootful and rootless services.
    If `ATOMIXOS_REQUIRE_WATCHDOG=1`, require PID 1 to hold a watchdog device.

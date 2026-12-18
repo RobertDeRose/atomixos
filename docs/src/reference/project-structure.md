@@ -32,8 +32,8 @@ modules/
   kernel-config.nix                Shared stripped kernel baseline and Rockchip layer for the boards and QEMU
   hardware-rock64.nix              RK3328 kernel options, device tree, SPI U-Boot env, RAUC slot devices
   hardware-cm3.nix                 Radxa CM3 IO (RK3566) kernel options, device tree, eMMC paths, U-Boot env location
-  hardware-dp105f.nix              RK3326 hardware and microSD A/B slots
-  kiosk-dp105f.nix                 Kiosk settings, seed service and dashboard session
+  hardware-dp105f.nix              RK3326 hardware, WiFi seed and microSD A/B slots
+  kiosk-dp105f.nix                 Display settings, dashboard seed and kiosk session
   hardware-rockchip.nix            Settings shared by the Rockchip board modules
   hardware-qemu.nix                QEMU aarch64-virt target for testing
   networking.nix                   NIC naming (.link files), wan/lan networkd config
@@ -57,6 +57,7 @@ nix/
   uboot-common.nix                 Common RAUC boot method and USB mass-storage policy
   uboot-mmc.nix                    Shared CM3 and DP105F environment and boot policy
   provision-cli.nix                Provisioning CLI package for activation and verification
+  boot-seed.nix                    Service definition for importing one boot A setting
   verification.nix                 Shared health check script, environment and dependencies
   dp105f-input.nix                 Select individual owner-provided files outside the Git snapshot
   dp105f-firmware.nix              RK915 and optional Silead firmware
@@ -84,7 +85,7 @@ scripts/
   boards.sh                        Shared build and flash board validation
   build-artifact.sh                Single-output builds on the host or in Lima
   kiosk-launcher.py                Display selection, rotation and Chromium startup
-  kiosk-seed.sh                    Frame WiFi and dashboard import
+  import-boot-seed.sh              Import one required or optional setting from boot A
   build.sh                         Preflighted atomic retained-artifact build, per board
   run-e2e-check.sh                 Shared E2E architecture, Lima, and Nix launcher
   build-squashfs.sh                Squashfs build template (Nix derivation)

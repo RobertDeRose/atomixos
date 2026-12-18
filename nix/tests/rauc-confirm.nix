@@ -44,7 +44,7 @@ let
   # The os-verification script — same source as modules/os-verification.nix
   verificationScript = pkgs.writeShellScript "os-verification" ''
     export PATH=${provision}/bin:$PATH
-    export ATOMIXOS_VERIFY_SERVICES=dnsmasq.service
+    export ATOMIXOS_VERIFY_SERVICES="chronyd.service dnsmasq.service"
     export ATOMIXOS_LAN_APPLY_UNIT=lan-gateway-apply.service
     ${builtins.readFile ../../scripts/os-verification.sh}
   '';

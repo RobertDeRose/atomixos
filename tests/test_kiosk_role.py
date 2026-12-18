@@ -10,7 +10,10 @@ import pytest
 
 
 BASH = which("bash") or "/bin/bash"
-KIOSK_SERVICES = "kiosk.service systemd-networkd.service systemd-resolved.service wpa_supplicant-radio.service"
+KIOSK_SERVICES = (
+    "chronyd.service kiosk.service systemd-networkd.service systemd-resolved.service wpa_supplicant-radio.service"
+)
+GATEWAY_SERVICES = "chronyd.service dnsmasq.service"
 ROOT = Path(__file__).resolve().parents[1]
 VERIFY = (ROOT / "scripts/os-verification.sh").read_text()
 STUBS = r"""
@@ -49,7 +52,7 @@ def verify(tmp_path, *, services=KIOSK_SERVICES, lan=False, failed="", link="off
 
     Args:
         tmp_path: Directory for the test configuration and kernel command line.
-        services: Space-separated extra units, optionally empty.
+        services: Space-separated units supplied by the verification module.
         lan: Whether to require a wired gateway and its address.
         failed: Unit that becomes unhealthy during verification.
         link: Simulated address history.
@@ -86,10 +89,12 @@ def verify(tmp_path, *, services=KIOSK_SERVICES, lan=False, failed="", link="off
     )
 
 
-def test_empty_service_list_keeps_common_checks(tmp_path):
-    """A system without additional units still verifies shared services."""
-    assert verify(tmp_path, services="").returncode == 0
-    failed = verify(tmp_path, services="", failed="chronyd.service")
+def test_empty_service_list_keeps_application_checks(tmp_path):
+    """The script checks only the supplied units and still requires healthy applications."""
+    result = verify(tmp_path, services="")
+    assert result.returncode == 0, result.stderr
+    assert "chronyd.service" not in result.stdout
+    failed = verify(tmp_path, services="", failed="demo.service")
     assert failed.returncode != 0
     assert "confirmed" not in failed.stdout
 
@@ -111,7 +116,7 @@ def test_kiosk_remains_healthy_across_lease_loss_and_recovery(tmp_path):
     assert result.stderr.count("has no WAN address") == 1
 
 
-@pytest.mark.parametrize("unit", [*KIOSK_SERVICES.split(), "chronyd.service", "demo.service"])
+@pytest.mark.parametrize("unit", [*KIOSK_SERVICES.split(), "demo.service"])
 def test_local_service_regression_blocks_confirmation(tmp_path, unit):
     """A service failure between samples prevents confirmation."""
     result = verify(tmp_path, failed=unit)
@@ -130,13 +135,13 @@ def test_broken_uplink_blocks_confirmation(tmp_path, setup):
 
 def test_gateway_still_requires_lan_and_gateway_services(tmp_path):
     """The gateway still checks its LAN address and local services."""
-    result = verify(tmp_path, services="dnsmasq.service", lan=True, link="gateway")
+    result = verify(tmp_path, services=GATEWAY_SERVICES, lan=True, link="gateway")
     assert result.returncode == 0, result.stderr
     assert "confirmed" in result.stdout
     assert "dnsmasq.service" in result.stdout
     assert "lan-gateway-apply.service" in result.stdout
     assert "kiosk.service" not in result.stdout
-    assert "confirmed" not in verify(tmp_path, services="dnsmasq.service", lan=True).stdout
+    assert "confirmed" not in verify(tmp_path, services=GATEWAY_SERVICES, lan=True).stdout
 
 
 def run_first_boot(tmp_path, *, failed="", frame=True, setup="configuring", watchdog=False):
@@ -160,6 +165,10 @@ def run_first_boot(tmp_path, *, failed="", frame=True, setup="configuring", watc
     (config / "health-required.json").write_text('["demo.service"]')
     first_boot = (ROOT / "scripts/first-boot.sh").read_text()
     stubs = r"""
+        command() {
+            if [[ "$*" == "-v systemctl" && $FAILED == mkdir ]]; then return 1; fi
+            builtin command "$@"
+        }
         systemctl() { [[ $1 != cat && $2 != "$FAILED" ]]; }
         mountpoint() { return 0; }
         sleep() { exit 77; }  # Reached the console wait loop.
@@ -169,7 +178,7 @@ def run_first_boot(tmp_path, *, failed="", frame=True, setup="configuring", watc
             case "$1" in
                 import) cp "$2" "$3/config.toml" && touch "$3.atomixos-promotion-pending" ;;
                 validate) test -s "$2" ;;
-                check-health) return 0 ;;
+                check-health|sync-quadlet) return 0 ;;
                 complete-initial) rm "$2.atomixos-promotion-pending" ;;
                 *) return 1 ;;
             esac
@@ -181,6 +190,8 @@ def run_first_boot(tmp_path, *, failed="", frame=True, setup="configuring", watc
         "PATH": os.environ["PATH"],
         "FAILED": failed,
         "ATOMIXOS_CONFIG_ROOT": str(config),
+        "ATOMIXOS_APPLY_USERS_SCRIPT": "true",
+        "ATOMIXOS_QUADLET_ACTIVE_DIR": str(tmp_path / "quadlets"),
         "ATOMIXOS_REQUIRE_WATCHDOG": "1" if watchdog else "0",
         "SETUP": setup,
         "LINK": "offline",
@@ -262,6 +273,19 @@ def test_first_boot_stops_on_activation_failure(tmp_path, boot_source, failed):
     assert (tmp_path / "sentinel").exists()
 
 
+def test_quadlet_directory_failure_blocks_confirmation(tmp_path):
+    """Direct activation stops before synchronization when its directory cannot be created."""
+    (tmp_path / "seed.toml").write_text("version = 1\n")
+    (tmp_path / "quadlets").touch()
+    result = run_first_boot(tmp_path, failed="mkdir")
+    assert result.returncode != 0
+    assert "mkdir" in result.stderr
+    assert "sync-quadlet" not in result.stdout
+    assert "complete-initial" not in result.stdout
+    assert "mark-good" not in result.stdout
+    assert not (tmp_path / "sentinel").exists()
+
+
 @pytest.mark.parametrize("failed", ["import", "complete-initial"])
 def test_seed_failure_blocks_confirmation(tmp_path, failed):
     """A failed import or promotion never confirms the active slot."""
@@ -318,29 +342,38 @@ def test_first_boot_requires_wan_setup_and_watchdog(tmp_path, failure):
     assert not (tmp_path / "sentinel").exists()
 
 
-def run_kiosk_seed(tmp_path, failure=""):
-    """Imports frame seeds using a simulated boot mount.
+WIFI_SEED = ("wifi/wpa_supplicant.conf", "wpa_supplicant", "required")
+DASHBOARD_SEED = ("kiosk/dashboard.url", "kiosk", "optional")
+
+
+def run_boot_seed(tmp_path, seed, *, failure=""):
+    """Imports one setting from a simulated boot mount.
 
     Args:
-        tmp_path: Directory containing boot and kiosk data.
-        failure: Command to fail after the mount.
+        tmp_path: Directory containing the boot and data directories.
+        seed: Destination, group and presence policy passed by the unit.
+        failure: Command to fail during the import.
 
     Returns:
         Completed seed process with its exit status and diagnostics.
     """
-    script = (ROOT / "scripts/kiosk-seed.sh").read_text().replace("/boot", "boot")
+    script = (ROOT / "scripts/import-boot-seed.sh").read_text().replace("/boot", "boot")
     stubs = """
-        mount() { :; }
-        umount() { echo "$1" >> unmounted; }
-        mv() { [[ "$FAIL" != mv ]] && command mv "$@"; }
-        sync() { :; }
+        mount() { [[ $FAIL != mount ]]; }
+        umount() { echo "$1" >> unmounted; [[ $FAIL != umount ]]; }
+        mv() { [[ $FAIL != mv ]] && command mv "$2" "$3"; }
+        sync() { [[ $FAIL != sync ]]; }
         install() {
-            if [[ $1 == -d ]]; then mkdir -p "$4"; else [[ "$FAIL" != install ]] && cp "$5" "$6"; fi
+            if [[ $1 == -d ]]; then
+                mkdir -p "$4"
+            else
+                [[ $FAIL != install && $4 == "$EXPECTED_GROUP" ]] && command install -m "$2" "$5" "$6"
+            fi
         }
     """
     return subprocess.run(
-        [BASH, "-c", stubs + script, "seed", "kiosk/dashboard.url"],
-        env={**os.environ, "ATOMIXOS_WIFI_CONFIG": "kiosk/wpa_supplicant.conf", "FAIL": failure},
+        [BASH, "-c", stubs + script, "seed", *seed],
+        env={**os.environ, "EXPECTED_GROUP": seed[1], "FAIL": failure},
         cwd=tmp_path,
         capture_output=True,
         text=True,
@@ -348,38 +381,59 @@ def run_kiosk_seed(tmp_path, failure=""):
     )
 
 
-@pytest.mark.parametrize("failure", ["install", "mv"])
-def test_kiosk_seed_unmounts_after_failed_copy(tmp_path, failure):
-    """A failed seed write releases boot A without publishing partial credentials."""
+@pytest.mark.parametrize("failure", ["mount", "install", "mv", "sync", "umount"])
+def test_seed_failure_releases_owned_mount(tmp_path, failure):
+    """An import failure blocks activation and releases only a successful mount."""
     (tmp_path / "boot").mkdir()
     (tmp_path / "boot/wpa_supplicant.conf").write_text("network={}")
-    result = run_kiosk_seed(tmp_path, failure)
+    result = run_boot_seed(tmp_path, WIFI_SEED, failure=failure)
     assert result.returncode != 0
-    assert (tmp_path / "unmounted").read_text().splitlines() == ["boot"]
-    assert not (tmp_path / "kiosk/wpa_supplicant.conf").exists()
+    if failure == "mount":
+        assert not (tmp_path / "unmounted").exists()
+    else:
+        assert (tmp_path / "unmounted").read_text().splitlines() == ["boot"]
+    if failure in {"mount", "install", "mv"}:
+        assert not (tmp_path / WIFI_SEED[0]).exists()
 
 
-def test_interrupted_seed_preserves_completed_files(tmp_path):
-    """Missing WiFi blocks confirmation and partial copies are retried."""
+@pytest.mark.parametrize("empty", [False, True])
+def test_only_wifi_requires_a_nonempty_seed(tmp_path, empty):
+    """A missing or empty dashboard is optional even when WiFi is absent."""
     boot = tmp_path / "boot"
     boot.mkdir()
-    (boot / "dashboard.url").write_text("https://initial.invalid")
-    data = tmp_path / "kiosk"
-    for wifi in (None, "", "network={}"):
-        if wifi is not None:
-            (boot / "wpa_supplicant.conf").write_text(wifi)
-        result = run_kiosk_seed(tmp_path)
-        if wifi:
-            assert result.returncode == 0, result.stderr
-        else:
-            assert result.returncode != 0
-            assert "nonempty wpa_supplicant.conf" in result.stderr
-            (data / "dashboard.url").write_text("https://edited.invalid")
-            (data / "wpa_supplicant.conf.new").write_text("partial")
-    assert (tmp_path / "unmounted").read_text().splitlines() == ["boot"] * 3
-    assert (data / "dashboard.url").read_text() == "https://edited.invalid"
-    assert (data / "wpa_supplicant.conf").read_text() == "network={}"
-    assert not (data / "wpa_supplicant.conf.new").exists()
+    if empty:
+        (boot / "wpa_supplicant.conf").touch()
+        (boot / "dashboard.url").touch()
+    assert run_boot_seed(tmp_path, DASHBOARD_SEED).returncode == 0
+    assert not (tmp_path / DASHBOARD_SEED[0]).exists()
+    result = run_boot_seed(tmp_path, WIFI_SEED)
+    assert result.returncode != 0
+    assert "nonempty wpa_supplicant.conf" in result.stderr
+    assert (tmp_path / "unmounted").read_text().splitlines() == ["boot", "boot"]
+
+
+@pytest.mark.parametrize("seed", [WIFI_SEED, DASHBOARD_SEED])
+def test_seed_retries_only_incomplete_imports(tmp_path, seed):
+    """Each unit retries an interrupted copy and preserves a saved setting independently."""
+    boot = tmp_path / "boot"
+    boot.mkdir()
+    target = tmp_path / seed[0]
+    (boot / target.name).write_text("initial")
+    result = run_boot_seed(tmp_path, seed, failure="mv")
+    assert result.returncode != 0
+    partial = target.with_name(target.name + ".new")
+    assert partial.exists()
+    partial.write_text("partial")
+    result = run_boot_seed(tmp_path, seed)
+    assert result.returncode == 0, result.stderr
+    assert target.read_text() == "initial"
+    assert target.stat().st_mode & 0o777 == 0o640
+    assert not partial.exists()
+
+    target.write_text("edited")
+    assert run_boot_seed(tmp_path, seed, failure="mount").returncode == 0
+    assert target.read_text() == "edited"
+    assert (tmp_path / "unmounted").read_text().splitlines() == ["boot", "boot"]
 
 
 def launcher(tmp_path, output):

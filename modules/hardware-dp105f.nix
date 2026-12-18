@@ -9,7 +9,7 @@
 let
   wan = config.atomixos.network.wanInterface;
   # Keep credentials outside the atomically replaced provisioning tree.
-  wifiConfig = "/data/kiosk/wpa_supplicant.conf";
+  wifiConfig = "/data/wifi/wpa_supplicant.conf";
   supplicant = "wpa_supplicant-${wan}.service";
   # Linux mmc0 is the SD slot (ff370000). U-Boot numbers that slot mmc 1.
   sd = "/dev/mmcblk0";
@@ -165,10 +165,14 @@ in
     ];
   };
   systemd.tmpfiles.rules = [ "z ${wifiConfig} 0640 root wpa_supplicant -" ];
-  systemd.services.kiosk-seed = {
-    environment.ATOMIXOS_WIFI_CONFIG = wifiConfig;
-    before = [ supplicant ];
-    requiredBy = [ supplicant ];
+  # Repart may already have created boot B when provisioning is interrupted.
+  systemd.services.first-boot.environment.ATOMIXOS_RETRY_BOOT_SEED = "1";
+  systemd.services.wifi-seed = import ../nix/boot-seed.nix {
+    inherit pkgs;
+    target = wifiConfig;
+    group = "wpa_supplicant";
+    consumer = supplicant;
+    required = true;
   };
   networking.wireless = {
     enable = true;

@@ -223,7 +223,7 @@ def test_host_network_rejects_unknown_keys_and_invalid_values(tmp_path, monkeypa
 
 @pytest.mark.parametrize("serve_clients", ["1", "0"])
 def test_lan_service_settings(tmp_path, monkeypatch, serve_clients):
-    """Both roles keep management access, but only gateways serve DHCP and time."""
+    """Management access stays available whether or not DHCP and NTP serve LAN clients."""
     monkeypatch.setenv("ATOMIXOS_LAN_SERVE_CLIENTS", serve_clients)
     module = isolated_module(tmp_path, monkeypatch)
     dnsmasq_dir = tmp_path / "dnsmasq.d"

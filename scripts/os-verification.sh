@@ -183,8 +183,7 @@ run_health_checks() {
 	[ "$system_ok" = "true" ]
 }
 
-# Time synchronization is common to every system, even with no extra units.
-read -ra services <<<"chronyd.service ${ATOMIXOS_VERIFY_SERVICES?Missing verification services}"
+read -ra services <<<"${ATOMIXOS_VERIFY_SERVICES?Missing verification services}"
 case "${1:-}" in
 --no-commit) ;;
 "") read_boot_slot ;;
