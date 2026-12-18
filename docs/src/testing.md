@@ -39,6 +39,9 @@ From the repository root, run the provisioning and repository tests together:
 uv run --project scripts/atomixos_provision --extra dev pytest scripts/atomixos_provision/tests tests
 ```
 
+`tests/test_kiosk_role.py` covers frame seed retries, first-boot and update checks, and display selection.
+`tests/test_chainload_img.py` checks the Android v0 wrapper, U-Boot relocation size and malformed inputs.
+
 The release-promotion tests create temporary local Git remotes. They check initial publication, fast-forwarding the
 validated commit while development advances, reruns, conflicting tags, divergent history, and atomic rejection.
 They do not publish to GitHub or require release credentials.
@@ -128,7 +131,8 @@ provenance, NixOS option mapping, artifact sidecar inputs, and the network-versu
 It proves that network mode retains the WAN listener policy while fleet mode renders the loopback socket, omits the WAN
 bootstrap service, and suppresses the LAN socket rebind. The `build-config-workflow` check uses an isolated fake Nix
 command to cover automatic fixed-path overrides, warning/transport behavior, the included task matrix, Lima command
-execution, validation ordering, and retained-link preservation.
+execution, validation ordering, retained-link preservation and simulated flash targets. On Linux it also
+assembles small gateway and frame images with the shared image builder and checks both loader offsets.
 
 Direct flake checks use committed policy. To test a local overlay, create `build.dev.toml` and run
 `./scripts/nix-with-build-config.sh flake check`; the warning must appear before effective-policy evaluation.
@@ -162,8 +166,9 @@ Flake-only checks:
 | `watchdog-module`             | 0     | Watchdog option defaults, opt-in systemd manager settings, and the bootloader-started open timeout                                        |
 | `build-configuration`         | 0     | Schema, canonical policy, provenance, module mapping, and sidecar inputs                                                                  |
 | `build-config-workflow`       | 0     | Local override wrapper, task matrix, Lima behavior, and per-board retained GC roots                                                       |
+| `dp105f-board`                | 0     | Compiled device trees, U-Boot configuration, resolved kernel options, RK915 module and kiosk settings                                     |
 | `cm3-board`                   | 0     | CM3 eMMC paths, RAUC compatible; initrd panic parameters and shell gate; U-Boot boot watchdog; U-Boot settings reach `.config`; env order |
-| `boot-partition-size`         | 0     | An oversized boot payload fails with a size breakdown; a fitting one builds                                                               |
+| `boot-partition-size`         | 0     | FAT capacity, DP105F kernel and initrd load ranges, and a fitting boot payload                                                            |
 | `uboot-scripts`               | 0     | U-Boot sandbox runs `boot.scr` (failed loads reset, `START_UMS`) and the `PREBOOT`; also a CI job                                         |
 | `device-tree-overlay`         | 0     | Boot slot DTB comes from the NixOS device-tree package with overlays; ROCK64 watchdog overlay wiring                                      |
 | `os-upgrade-query`            | 0     | Update query sends `X-Compatible`; another board's bundle is skipped before download                                                      |
@@ -321,8 +326,8 @@ RAUC tests lives in `nix/tests/rauc-qemu-config.nix`.
 
 ## Continuous integration
 
-Pull requests evaluate the flake, run the `uboot-scripts` sandbox check, and run the provisioning package tests. They
-do not build images or run VM tests.
+Pull requests evaluate the flake and run the U-Boot sandbox, DP105F board, boot size, image workflow and
+provisioning tests. Full device images and VM tests remain local.
 [Developer Tooling](development/tooling.md#github-validation) describes each workflow. Run full builds and VM tests
 locally with `./scripts/nix-with-build-config.sh flake check` or the `nix build` commands above; `mise run check` runs
 quality checks only.

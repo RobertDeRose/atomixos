@@ -7,8 +7,8 @@ Acceptance contract for interface naming, LAN services, isolation, and the firew
 
 ### Deterministic NIC naming
 
-On hardware, the onboard Ethernet is always named `wan` and the USB Ethernet adapter `lan`, regardless of probe order.
-Wi-Fi is not supported. The per-board `.link` matches are listed in
+On Rock64 and CM3 gateways, the onboard Ethernet is named `wan` and the USB Ethernet adapter `lan`,
+regardless of probe order. These gateways use Ethernet only. The per-board `.link` matches are listed in
 [NIC Naming](../architecture/network-topology.md#nic-naming). The QEMU target keeps `wan` and `lan`.
 
 #### Scenario: Onboard Ethernet is wan

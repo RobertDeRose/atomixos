@@ -194,3 +194,15 @@ the human-readable roadmap.
 - Dependencies: Hardware selection
 - Suggested validation: Hardware test with selected adapter
 - Suggested first workflow command: `/start-feature usb-wifi`
+
+### DP105F Frame Follow-ups (`dp105f-frame-follow-ups`)
+
+- The experimental [DP105F frame](dp105f.md) uses a microSD system and the stock eMMC boot chain.
+- Validate the complete boot and recovery path on hardware, including the controller mapping, serial console,
+  display timing, WiFi association, watchdog handoff, both update directions and rollback.
+- Obtain the matching GSL3676 touch firmware and calibrate the panel axes.
+- Verify the audio codec and its wiring before adding playback. Evaluate microphone and camera support only
+  with selected peripherals and acceptance tests.
+- Investigate scheduled wake and STK3410 ambient light support before adding automatic brightness.
+- Consider eMMC root storage separately from the recoverable stock installation.
+- Suggested first workflow command: `/start-feature dp105f-frame-follow-ups`

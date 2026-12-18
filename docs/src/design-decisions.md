@@ -35,36 +35,28 @@ kernel and root filesystem from different versions.
 **Rejected:** One shared boot partition holding both kernels. It would be a single point of failure and would complicate
 the boot script.
 
-## Fixed eMMC layout
+## Fixed system disk layout
 
-**Choice:** 16 MB of raw U-Boot, 128 MB boot and 1 GB root partitions per slot, and the rest for `/data`. See
-[Partition Layout](architecture/partition-layout.md).
-
-**Why:** 128 MB comfortably holds a kernel, initrd, DTB, and script. 1 GB per root slot leaves room for the system
-closure to grow, and `/data` keeps most of the eMMC for containers, logs, and configuration.
+Each disk reserves 16 MiB before two 128 MiB boot slots and two 1 GiB root slots.
+Gateways install raw loaders in the gap on eMMC. The frame leaves those offsets empty on microSD.
+The remaining space belongs to `/data`. See [Partition Layout](specs/partition-layout.md).
 
 **Risk:** If the closure outgrows 1 GB, the slots must grow, which shrinks `/data` and means reprovisioning every device.
 The build checks the squashfs size against the slot size to catch this early.
 
 ## U-Boot built from nixpkgs
 
-**Choice:** Build each board's U-Boot from a nixpkgs package with a small configuration override, rather than
-maintaining a fork: `ubootRock64` in `nix/uboot.nix` for ROCK64, and `ubootRock3C` with the `radxa-cm3-io-rk3566`
-defconfig in `nix/uboot-cm3.nix` for the CM3.
-
-**Why:** The nixpkgs packages are tested, reproducible, and follow upstream. The overrides only change configuration:
-RAUC's boot method handles slot selection and boot counters, EFI boot is off, and SD cards are removed from the boot
-targets so nobody can hijack boot with a card. The environment lives in SPI flash on ROCK64 and in two redundant copies
-on the CM3's eMMC, because the CM3's SPI flash is optional.
+AtomixOS uses nixpkgs U-Boot builds with [shared RAUC and recovery settings](code-reference/derivations.md#uboot-commonnix).
+The gateways boot eMMC. The DP105F chain-loads U-Boot from stock firmware and boots the system from
+microSD. Each board keeps its boot counters outside the update slots.
 
 **Cost:** AtomixOS uses whichever U-Boot version nixpkgs provides.
 
-## Hardware watchdog off by default
+## Watchdog ownership
 
-**Choice:** on the ROCK64, systemd hardware watchdog enforcement is opt-in through `build.toml`, which also selects the
-watchdog device; see [Watchdog Backend Selection](reference/build-configuration.md#watchdog-backend-selection). The CM3
-is the exception: its U-Boot starts the watchdog before every kernel, the kernel feeds it only until
-`watchdog.open_timeout`, and systemd always holds it; see [Boot stalls](architecture/update-rollback.md#boot-stalls).
+Rock64 enables hardware watchdog enforcement through [build policy](reference/build-configuration.md#watchdog-backend-selection).
+On CM3 and DP105F, U-Boot starts the watchdog before Linux. The kernel feeds it only until
+`watchdog.open_timeout`, so systemd must take over. See [Boot stalls](architecture/update-rollback.md#boot-stalls).
 
 **Why:** A watchdog that resets a board before its timing and rollback behavior are proven on that hardware can trap a
 device in a reboot loop in the field. Keeping it off by default means each release profile turns it on only after
@@ -178,12 +170,12 @@ diagnostics written in larger batches.
 
 ## Risks and trade-offs
 
-| Risk                            | Mitigation                                                                                        |
-|---------------------------------|---------------------------------------------------------------------------------------------------|
-| eMMC wear                       | `/data` uses f2fs; root slots are written only during updates; logs are batched                   |
-| U-Boot environment corruption   | The environment is on SPI flash, away from the eMMC; corruption is handled by normal recovery     |
-| Root slot too small             | The closure is kept small, and the build checks the squashfs against the slot size                |
-| No application health list      | `os-verification` checks the gateway alone unless `/data/config/health-required.json` names units |
-| A provisioned application fails | Key-only SSH, the Nixstasis client, and serial recovery live in the image, not in containers      |
-| No delta updates                | Full-image updates cost more bandwidth but cannot leave a partial state                           |
-| No automatic WAN SSH            | Deliberate: an operator must create the flag file                                                 |
+| Risk                            | Mitigation                                                                                   |
+|---------------------------------|----------------------------------------------------------------------------------------------|
+| eMMC wear                       | `/data` uses f2fs; root slots are written only during updates; logs are batched              |
+| U-Boot environment corruption   | SPI flash on Rock64 or redundant copies in the MMC gap on CM3 and DP105F                     |
+| Root slot too small             | The closure is kept small, and the build checks the squashfs against the slot size           |
+| No application health list      | Slot verification always runs common checks and those declared by modules                    |
+| A provisioned application fails | Key-only SSH, the Nixstasis client, and serial recovery live in the image, not in containers |
+| No delta updates                | Full-image updates cost more bandwidth but cannot leave a partial state                      |
+| No automatic WAN SSH            | Deliberate: an operator must create the flag file                                            |

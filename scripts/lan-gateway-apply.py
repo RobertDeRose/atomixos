@@ -616,7 +616,8 @@ def main() -> int:
         if name and name not in resolved_names:
             resolved_names.append(name)
 
-    dnsmasq_changed = replace_file(
+    serve_clients = os.environ.get("ATOMIXOS_LAN_SERVE_CLIENTS", "1") == "1"
+    dnsmasq_changed = serve_clients and replace_file(
         DNSMASQ_CONFIG_FILE,
         f"dhcp-range={dhcp_start},{dhcp_end},{netmask},24h\n"
         + f"dhcp-option=3,{gateway_ip}\n"
@@ -629,7 +630,7 @@ def main() -> int:
         + "log-dhcp\n"
     )
 
-    dnsmasq_hosts_changed = replace_file(
+    dnsmasq_hosts_changed = serve_clients and replace_file(
         DNSMASQ_HOSTS_FILE,
         "\n".join(f"{gateway_ip} {' '.join(host_names(alias, domain))}" for alias in resolved_names)
         + ("\n" if resolved_names else ""),
@@ -639,7 +640,7 @@ def main() -> int:
         CHRONY_LAN_FILE,
         "# Managed by lan-gateway-apply\n"
         + "".join(f"server {server} iburst\n" for server in ntp_server_values)
-        + f"allow {subnet_cidr}\n",
+        + (f"allow {subnet_cidr}\n" if serve_clients else ""),
     )
 
     existing_hosts: list[str] = []

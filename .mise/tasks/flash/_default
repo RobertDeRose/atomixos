@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
 #MISE description="Flash image to disk device (eMMC/SD) using dd with progress"
-#USAGE flag "-y --yes" help="Skip confirmation prompt"
-#USAGE flag "-i --image <path>" help="Path to image file (default: .gcroots/<board>/current/image)"
-#USAGE flag "--board <board>" help="Board whose latest build to flash (required with several builds and no --image)" {
-#USAGE   choices "rock64" "cm3"
-#USAGE }
-#USAGE arg "[disk]" help="Target disk device (e.g. /dev/disk4 on macOS, /dev/mmcblk0 on Linux)"
+#USAGE flag "-y --yes" help="Skip the prompt only (all target checks still apply)"
+#USAGE flag "-i --image <path>" help="Path to whole-disk image (default: .gcroots/<board>/current/image)"
+#USAGE flag "--board <board>" help="Required for DP105F or to choose between retained builds"
+#USAGE arg "[disk]" help="Whole disk (DP105F requires an explicit native SD device, no USB)"
 set -euo pipefail
 
 board_image() {
@@ -21,20 +19,26 @@ board_image() {
 
 # ── Resolve image path ─────────────────────────────────────────────────────────
 # Never guess the board: a ROCK64 image on a CM3 eMMC (or the reverse) writes the
-# wrong bootloader. Without --image or --board, use the only board with a build.
+# wrong bootloader. Only a sole gateway build can be selected automatically.
 
 BOARD=${usage_board:-}
 IMAGE_PATH="${usage_image:-}"
+# shellcheck source=/dev/null
+source "$(dirname -- "${BASH_SOURCE[0]}")/../../../scripts/boards.sh"
+if [[ -n $BOARD ]]; then
+	require_board "$BOARD"
+fi
+
 if [ -z "$IMAGE_PATH" ]; then
 	if [ -z "$BOARD" ]; then
 		built=()
-		for candidate_board in rock64 cm3; do
+		for candidate_board in "${SUPPORTED_BOARDS[@]}"; do
 			if board_image "$candidate_board" >/dev/null; then
 				built+=("$candidate_board")
 			fi
 		done
 		if [ ${#built[@]} -ne 1 ]; then
-			echo "ERROR: choose a board with --board rock64|cm3, or pass --image <path>." >&2
+			echo "ERROR: choose a board with --board <board>, or pass --image <path>." >&2
 			if [ ${#built[@]} -gt 1 ]; then
 				echo "Builds exist for: ${built[*]}" >&2
 			else
@@ -42,16 +46,13 @@ if [ -z "$IMAGE_PATH" ]; then
 			fi
 			exit 1
 		fi
+		if [[ ${built[0]} == dp105f ]]; then
+			echo "ERROR: DP105F requires --board dp105f and an explicit microSD disk." >&2
+			exit 1
+		fi
 		BOARD=${built[0]}
 		echo "Using the only built board: $BOARD"
 	fi
-	case "$BOARD" in
-	rock64 | cm3) ;;
-	*)
-		echo "ERROR: unsupported board '$BOARD' (expected rock64 or cm3)" >&2
-		exit 1
-		;;
-	esac
 	IMAGE_PATH=$(board_image "$BOARD" || true)
 fi
 
@@ -67,11 +68,151 @@ fi
 IMAGE_SIZE=$(stat -c%s "$IMAGE_PATH" 2>/dev/null || stat -f%z "$IMAGE_PATH")
 IMAGE_SIZE_MIB=$((IMAGE_SIZE / 1024 / 1024))
 
+# ── Detect compression ─────────────────────────────────────────────────────────
+
+DECOMPRESS=""
+COMPRESS_LABEL=""
+
+detect_compression() {
+	case "$1" in
+	*.gz | *.gzip)
+		DECOMPRESS="gzip -dc"
+		COMPRESS_LABEL="gzip"
+		;;
+	*.xz)
+		DECOMPRESS="xz -dc"
+		COMPRESS_LABEL="xz"
+		;;
+	*.zst | *.zstd)
+		DECOMPRESS="zstd -dc"
+		COMPRESS_LABEL="zstd"
+		;;
+	*.bz2)
+		DECOMPRESS="bzip2 -dc"
+		COMPRESS_LABEL="bzip2"
+		;;
+	*.lz4)
+		DECOMPRESS="lz4 -dc"
+		COMPRESS_LABEL="lz4"
+		;;
+	*)
+		# Fall back to file(1) magic detection
+		local magic
+		magic="$(file -Lb "$1" 2>/dev/null || true)"
+		case "$magic" in
+		gzip*) DECOMPRESS="gzip -dc" COMPRESS_LABEL="gzip" ;;
+		XZ*) DECOMPRESS="xz -dc" COMPRESS_LABEL="xz" ;;
+		Zstandard*) DECOMPRESS="zstd -dc" COMPRESS_LABEL="zstd" ;;
+		bzip2*) DECOMPRESS="bzip2 -dc" COMPRESS_LABEL="bzip2" ;;
+		LZ4*) DECOMPRESS="lz4 -dc" COMPRESS_LABEL="lz4" ;;
+		esac
+		;;
+	esac
+
+	if [ -n "$DECOMPRESS" ]; then
+		local tool="${DECOMPRESS%% *}"
+		if ! command -v "$tool" &>/dev/null; then
+			echo "ERROR: $tool is required to decompress $COMPRESS_LABEL images but was not found on PATH."
+			exit 1
+		fi
+	fi
+}
+
+detect_compression "$IMAGE_PATH"
+
+# Inspect the payload even for renamed or compressed --image exports. Both
+# gateways have a Rockchip loader at sector 64. The SD image leaves it empty.
+# Drain compressed streams so decompression errors surface before any write.
+loader_offset=$((64 * 512))
+image_header() {
+	if [ -n "$DECOMPRESS" ]; then
+		$DECOMPRESS <"$IMAGE_PATH" | {
+			od -An -v -tx1 -N "$((loader_offset + 4))"
+			cat >/dev/null
+		}
+	else
+		od -An -v -tx1 -N "$((loader_offset + 4))" <"$IMAGE_PATH"
+	fi
+}
+
+header=$(image_header | tr -d '[:space:]')
+# Two hex digits per byte. Android boot images start with "ANDROID!".
+if [[ ${header:0:16} == 414e44524f494421 ]]; then
+	echo "ERROR: Android chain-load images belong only on the stock boot partition. Never flash them as a disk." >&2
+	exit 1
+fi
+# GPT signature "EFI PART" at LBA 1, followed by enough data to inspect the loader.
+loader=${header:loader_offset*2:8}
+if [[ ${header:1024:16} != 4546492050415254 || ${#loader} != 8 ]]; then
+	echo "ERROR: expected an AtomixOS whole-disk GPT image." >&2
+	exit 1
+fi
 # ── Resolve target disk ────────────────────────────────────────────────────────
 
 DISK="${usage_disk:-}"
 SKIP_CONFIRM="${usage_yes:-false}"
 OS=$(uname -s)
+
+# Stock recovery and older bootloaders may expose eMMC over USB. Require
+# native SD identification even when the partition map is missing.
+verify_native_sd() {
+	if [ "$OS" = Darwin ]; then
+		if ! [[ "$DISK" =~ ^/dev/disk[0-9]+$ ]] || ! diskutil info "$DISK" | awk '
+			/^[[:space:]]*Whole:[[:space:]]+Yes$/ { whole = 1 }
+			/^[[:space:]]*Protocol:[[:space:]]+Secure Digital$/ { sd = 1 }
+			/^[[:space:]]*Removable Media:[[:space:]]+Removable$/ { removable = 1 }
+			END { exit !(whole && sd && removable) }
+		'; then
+			echo "ERROR: DP105F requires a whole removable Secure Digital disk. USB recovery may be stock eMMC." >&2
+			exit 1
+		fi
+	else
+		if ! [[ "$DISK" =~ ^/dev/mmcblk[0-9]+$ ]] || [[ $(cat "/sys/class/block/${DISK##*/}/device/type") != SD ]]; then
+			echo "ERROR: DP105F requires a native /dev/mmcblkN card of type SD. USB recovery may be stock eMMC." >&2
+			exit 1
+		fi
+	fi
+}
+
+# Linux SD controllers can report RM=0. Only gateway images use this check.
+verify_gateway_media() {
+	[[ $OS != Darwin ]] || return 0
+	local target_disk is_external external_disk
+	target_disk=$(readlink -f "$DISK")
+	is_external=false
+	while read -r external_disk _; do
+		if [ -n "$external_disk" ] && [ "$(readlink -f "$external_disk")" = "$target_disk" ]; then
+			is_external=true
+		fi
+	done < <(linux_external_disks)
+	if [ "$is_external" != "true" ]; then
+		echo "ERROR: Not a removable or USB disk: $DISK"
+		echo "Available removable or USB disks:"
+		linux_external_disks | sed 's/^/  /'
+		exit 1
+	fi
+}
+
+# Even gateway auto-selection can pick a frame exposing stock eMMC over USB.
+verify_flash_target() {
+	local partitions
+	"$verify_media"
+	if [ "$OS" = Darwin ]; then
+		partitions=$(diskutil list "$DISK")
+	else
+		partitions=$(lsblk -nrpo NAME,PARTLABEL "$DISK")
+	fi
+	# Match a complete label. A generic EFI system partition is not a stock Android system volume.
+	local labels='boot|resource|uboot|trust|misc|recovery|system|vendor|userdata|vbmeta|super'
+	local pattern="^/dev/[^[:space:]]+[[:space:]]+($labels)[[:space:]]*$"
+	if [[ $OS == Darwin ]]; then
+		pattern="[[:space:]]($labels)[[:space:]]+([*+]?([0-9.]+[[:space:]]+)?[[:alpha:]]+[[:space:]]+)?disk[0-9]+s[0-9]+[[:space:]]*$"
+	fi
+	if [[ -z "$partitions" ]] || grep -Eq "$pattern" <<<"$partitions"; then
+		echo "ERROR: cannot rule out stock eMMC partitions on $DISK." >&2
+		exit 1
+	fi
+}
 
 select_macos_disk() {
 	local external_disks selection index line disk desc
@@ -111,8 +252,7 @@ select_macos_disk() {
 	done
 }
 
-# Removable or USB whole disks, one "NAME TRAN SIZE MODEL" line each. These are
-# the only disks flash will write on Linux.
+# Removable or USB whole disks offered for gateway images on Linux.
 linux_external_disks() {
 	lsblk -dpno NAME,TYPE,RM,TRAN,SIZE,MODEL |
 		awk '$2 == "disk" && ($3 == "1" || $4 == "usb") {
@@ -194,13 +334,36 @@ select_linux_disk() {
 	done
 }
 
-if [ -z "$DISK" ]; then
-	if [ "$OS" = "Darwin" ]; then
-		DISK="$(select_macos_disk)"
-	else
-		DISK="$(select_linux_disk)"
+# Choose the allowed image layout, target discovery and media check together.
+case "$BOARD" in
+dp105f)
+	if [[ $loader != 00000000 ]]; then
+		echo "ERROR: expected a DP105F microSD image without a raw bootloader." >&2
+		exit 1
 	fi
-fi
+	if [[ -z $DISK ]]; then
+		echo "ERROR: DP105F requires an explicit microSD disk. Never use the frame recovery disk." >&2
+		exit 1
+	fi
+	echo "DP105F: verify your stock eMMC backup and restore procedure before writing. Use only the separate microSD card."
+	verify_media=verify_native_sd
+	next_step="Safely remove the microSD card and insert it in the frame."
+	;;
+*)
+	if [[ $loader == 00000000 ]]; then
+		echo "ERROR: microSD images require --board dp105f and an explicit microSD disk." >&2
+		exit 1
+	fi
+	verify_media=verify_gateway_media
+	if [[ $OS == Darwin ]]; then
+		next_step="The disk has been ejected. You can remove the eMMC module."
+		if [[ -z $DISK ]]; then DISK="$(select_macos_disk)"; fi
+	else
+		next_step="You can now remove the eMMC module or reboot the device."
+		if [[ -z $DISK ]]; then DISK="$(select_linux_disk)"; fi
+	fi
+	;;
+esac
 
 # On macOS, use the raw device for much faster writes
 RAW_DISK="$DISK"
@@ -228,8 +391,8 @@ if [ "$OS" = "Darwin" ]; then
 		exit 1
 	fi
 else
-	# Linux: check block device exists
-	if [ ! -b "$DISK" ]; then
+	# flash-task.sh overrides `test` to simulate Linux block devices.
+	if ! test -b "$DISK"; then
 		echo "ERROR: Not a block device: $DISK"
 		exit 1
 	fi
@@ -245,23 +408,6 @@ else
 		exit 1
 	fi
 
-	# Safety: only write removable or USB disks, the same ones the interactive
-	# selection offers. Internal system disks are neither, whatever their
-	# filesystems (ZFS, btrfs, LVM, LUKS, RAID).
-	target_disk=$(readlink -f "$DISK")
-	is_external=false
-	while read -r external_disk _; do
-		if [ -n "$external_disk" ] && [ "$(readlink -f "$external_disk")" = "$target_disk" ]; then
-			is_external=true
-		fi
-	done < <(linux_external_disks)
-	if [ "$is_external" != "true" ]; then
-		echo "ERROR: Not a removable or USB disk: $DISK"
-		echo "Available removable or USB disks:"
-		linux_external_disks | sed 's/^/  /'
-		exit 1
-	fi
-
 	# Never write a disk anything is using, including the running system's own
 	# disk when it boots from USB.
 	if reason=$(linux_disk_in_use "$DISK"); then
@@ -269,58 +415,7 @@ else
 		exit 1
 	fi
 fi
-
-# ── Detect compression ─────────────────────────────────────────────────────────
-
-DECOMPRESS=""
-COMPRESS_LABEL=""
-
-detect_compression() {
-	case "$1" in
-	*.gz | *.gzip)
-		DECOMPRESS="gzip -dc"
-		COMPRESS_LABEL="gzip"
-		;;
-	*.xz)
-		DECOMPRESS="xz -dc"
-		COMPRESS_LABEL="xz"
-		;;
-	*.zst | *.zstd)
-		DECOMPRESS="zstd -dc"
-		COMPRESS_LABEL="zstd"
-		;;
-	*.bz2)
-		DECOMPRESS="bzip2 -dc"
-		COMPRESS_LABEL="bzip2"
-		;;
-	*.lz4)
-		DECOMPRESS="lz4 -dc"
-		COMPRESS_LABEL="lz4"
-		;;
-	*)
-		# Fall back to file(1) magic detection
-		local magic
-		magic="$(file -b "$1" 2>/dev/null || true)"
-		case "$magic" in
-		gzip*) DECOMPRESS="gzip -dc" COMPRESS_LABEL="gzip" ;;
-		XZ*) DECOMPRESS="xz -dc" COMPRESS_LABEL="xz" ;;
-		Zstandard*) DECOMPRESS="zstd -dc" COMPRESS_LABEL="zstd" ;;
-		bzip2*) DECOMPRESS="bzip2 -dc" COMPRESS_LABEL="bzip2" ;;
-		LZ4*) DECOMPRESS="lz4 -dc" COMPRESS_LABEL="lz4" ;;
-		esac
-		;;
-	esac
-
-	if [ -n "$DECOMPRESS" ]; then
-		local tool="${DECOMPRESS%% *}"
-		if ! command -v "$tool" &>/dev/null; then
-			echo "ERROR: $tool is required to decompress $COMPRESS_LABEL images but was not found on PATH."
-			exit 1
-		fi
-	fi
-}
-
-detect_compression "$IMAGE_PATH"
+verify_flash_target
 
 # ── Show info and confirm ─────────────────────────────────────────────────────
 
@@ -356,11 +451,17 @@ fi
 
 if [ "$OS" = "Darwin" ]; then
 	echo "Unmounting partitions on $DISK..."
-	diskutil unmountDisk "$DISK" 2>/dev/null || true
+	if ! diskutil unmountDisk "$DISK"; then
+		echo "ERROR: failed to unmount $DISK." >&2
+		exit 1
+	fi
 elif reason=$(linux_disk_in_use "$DISK"); then
 	echo "ERROR: $DISK is in use: $reason"
 	exit 1
 fi
+
+# Repeat the media check immediately before writing in case the disk changed.
+verify_flash_target
 
 # ── Flash ──────────────────────────────────────────────────────────────────────
 
@@ -399,8 +500,4 @@ echo "=== Flash complete ==="
 echo ""
 echo "Image $IMAGE_PATH ($IMAGE_SIZE_MIB MiB) written to $DISK"
 echo ""
-if [ "$OS" = "Darwin" ]; then
-	echo "The disk has been ejected. You can remove the eMMC module."
-else
-	echo "You can now remove the eMMC module or reboot the device."
-fi
+echo "$next_step"

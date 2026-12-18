@@ -38,8 +38,10 @@ mise run build --board rock64
 mise run build --board cm3
 ```
 
-`mise run build` requires `--board rock64|cm3`; it never assumes a board, because an image built for one board writes
-the wrong bootloader onto the other. It is safe to interrupt or fail:
+`mise run build` requires `--board rock64|cm3|dp105f`. For the experimental [DP105F frame](dp105f.md), stage
+your local firmware before building. Only the Rock64 and CM3 have published images.
+
+The build retains the previous outputs until their replacements are ready.
 
 1. It validates the effective build policy before touching any retained link.
 2. It builds every replacement under a `.new` link.
@@ -59,8 +61,8 @@ so `mise run gc` keeps it. Pass `-o <path>` to also copy the image to a path of 
 
 ## Artifacts
 
-Every Nix output is an attribute of the board package `.#<board>` (`rock64` or `cm3`), and every build task requires
-`--board`.
+The board packages are `.#rock64`, `.#cm3` and `.#dp105f`. The separate `build:chainload` task targets only
+DP105F. It writes `result-dp105f-chainload/frame156-chainload.img` outside the retained board package.
 
 | Artifact        | mise task           | Nix output              | Description                                      |
 |-----------------|---------------------|-------------------------|--------------------------------------------------|
@@ -69,6 +71,9 @@ Every Nix output is an attribute of the board package `.#<board>` (`rock64` or `
 | RAUC bundle     | `build:rauc-bundle` | `.#<board>.rauc-bundle` | Signed `<board>.raucb` for OTA updates           |
 | Boot script     | `build:boot-script` | `.#<board>.boot-script` | Compiled U-Boot `boot.scr`                       |
 | Disk image      | `build`             | `.#<board>.image`       | Retained under `.gcroots/<board>/current/image/` |
+
+For the frame, `mise run build --board dp105f` builds the microSD package. `mise run build:chainload`
+builds `.#dp105f.chainload` using the stock boot image. Both commands use the local firmware wrapper.
 
 [Flake Outputs](reference/flake-outputs.md) lists every output.
 
@@ -152,10 +157,18 @@ mise run build -- --board rock64 --lima --vm my-builder
 
 # Build the CM3 inside the default Lima VM
 mise run build -- --board cm3 --lima
+
+# Build the DP105F chain-load image using the stock boot.img
+mise run build:chainload -- --lima --vm my-builder
 ```
 
 The task starts the VM if needed. Lima mounts your macOS home directory at the same path, so the flake path works
-unchanged.
+unchanged. The `result-dp105f-chainload` link points into the VM's Nix store. To use the image with recovery tools
+on macOS, run this from the same project directory and wait for it to finish successfully.
+
+```sh
+limactl shell my-builder -- cat result-dp105f-chainload/frame156-chainload.img > ~/Downloads/frame156-chainload.img
+```
 
 ## Build with Nix directly
 

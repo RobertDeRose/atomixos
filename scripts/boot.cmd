@@ -1,4 +1,4 @@
-# U-Boot boot script for Rock64 and CM3 with RAUC A/B bootmeth.
+# U-Boot boot script for AtomixOS boards with RAUC A/B bootmeth.
 #
 # RAUC bootmeth (CONFIG_BOOTMETH_RAUC) handles slot selection, boot counter
 # decrement, and saveenv BEFORE loading this script. By the time this runs:
@@ -12,8 +12,7 @@
 # Confirmation flow:
 #   After successful boot, Linux calls `rauc status mark-good` which
 #   internally uses fw_setenv to restore BOOT_x_LEFT=3.
-#   Environment location depends on the board: SPI flash on Rock64,
-#   redundant reserved eMMC sectors on CM3.
+#   The board stores its environment in SPI flash or redundant reserved MMC sectors.
 #   See modules/first-boot.nix and scripts/first-boot.sh.
 
 echo "AtomixOS build: @buildId@"
@@ -117,10 +116,7 @@ echo "Recovery boot selection: dev=${devnum} boot=${distro_bootpart} root=${dist
 
 setenv bootargs_base "@bootargsBase@"
 
-# Rock64: override ramdisk address to avoid overlap with relocated kernel.
-# Default ramdisk_addr_r=0x06000000 but kernel relocates to end=0x06130000+.
-# Place initrd at 128 MiB (0x08000000) — well clear of kernel.
-# CM3 leaves this empty and keeps the RK3568 defaults.
+# The board definition overrides ramdisk_addr_r when the default overlaps reserved memory.
 if test -n "@ramdiskAddr@"; then
   setenv ramdisk_addr_r @ramdiskAddr@
 fi

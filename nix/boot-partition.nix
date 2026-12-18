@@ -1,8 +1,12 @@
 # Build the boot-slot filesystem for the selected board, shared by its
 # factory image and RAUC update bundle.
 {
+  lib,
   stdenvNoCC,
   dosfstools,
+  dtc,
+  loadLimits ? null,
+  ramdiskAddr ? "",
   mtools,
   nixosConfig,
   bootScript,
@@ -23,7 +27,8 @@ stdenvNoCC.mkDerivation {
   nativeBuildInputs = [
     dosfstools
     mtools
-  ];
+  ]
+  ++ lib.optional (loadLimits != null) dtc;
 
   dontUnpack = true;
   dontConfigure = true;
@@ -45,6 +50,34 @@ stdenvNoCC.mkDerivation {
       echo "Trim the kernel or initrd, or grow boot.sizeMiB in nix/partition-layout.nix." >&2
       exit 1
     fi
+
+    ${lib.optionalString (loadLimits != null) ''
+      # The DTB owns the reserved range. Read its two-cell address and size.
+      reg=$(fdtget -t x ${deviceTree}/${dtbPath} ${loadLimits.reservedNode} reg)
+      read -r addrHi addrLo sizeHi sizeLo extra <<< "$reg"
+      if [[ $addrHi != 0 || $sizeHi != 0 || -z $addrLo || -z $sizeLo || $sizeLo == 0 || -n $extra ]]; then
+        echo "${board}: unexpected reg for ${loadLimits.reservedNode}: '$reg' (expected 0 address 0 size)" >&2
+        exit 1
+      fi
+      reservedStart=$((16#$addrLo))
+      reservedEnd=$((reservedStart + 16#$sizeLo))
+      # booti may align the kernel up to the next 2 MiB boundary. Include BSS.
+      kernelAddr=${loadLimits.kernelAddr}
+      alignedAddr=$(((kernelAddr + 0x1fffff) & ~0x1fffff))
+      kernelBytes=$(stat -L -c %s ${kernel}/Image)
+      runtimeBytes=$(od -An -tu8 -j16 -N8 ${kernel}/Image)
+      if (( runtimeBytes <= 0 || kernelBytes > reservedStart - kernelAddr ||
+            runtimeBytes > reservedStart - alignedAddr )); then
+        echo "${board} kernel has an invalid size or overlaps reserved firmware RAM" >&2
+        exit 1
+      fi
+      initrdAddr=${ramdiskAddr}
+      initrdBytes=$(stat -L -c %s ${initrd}/initrd)
+      if (( initrdAddr < reservedEnd || initrdAddr + initrdBytes > ${loadLimits.ramLimit} )); then
+        echo "${board} initrd exceeds its load range" >&2
+        exit 1
+      fi
+    ''}
 
     mkdir -p "$out"
     dd if=/dev/zero of="$out/boot.vfat" bs=1M count=${toString partitionLayout.boot.sizeMiB} status=none

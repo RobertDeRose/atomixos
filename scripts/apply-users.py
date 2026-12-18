@@ -34,10 +34,16 @@ SHELLS = {
 }
 
 # Users that must never be created, modified, or locked by this script.
-PROTECTED_USERS = {"root", "appsvc"}
+# These service accounts must also appear in atomixos_provision.config.RESERVED_USERNAMES.
+PROTECTED_USERS = {"root", "appsvc", "kiosk"}
 
 
 def log(msg: str) -> None:
+    """Writes a user provisioning diagnostic.
+
+    Args:
+        msg: Message to log.
+    """
     print(f"[apply-users] {msg}", file=sys.stderr)
 
 
@@ -45,11 +51,26 @@ USERNAME_RE = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 
 
 def valid_username(name: str) -> bool:
-    """Defense-in-depth: reject names that don't match the safe pattern."""
+    """Checks the account name and excludes protected users.
+
+    Args:
+        name: Proposed login name.
+
+    Returns:
+        True for a syntactically valid, unprotected name.
+    """
     return bool(USERNAME_RE.fullmatch(name)) and name not in PROTECTED_USERS
 
 
 def user_exists(name: str) -> bool:
+    """Checks the system user database.
+
+    Args:
+        name: Name to look up.
+
+    Returns:
+        True if the user exists.
+    """
     try:
         pwd.getpwnam(name)
         return True
@@ -58,6 +79,14 @@ def user_exists(name: str) -> bool:
 
 
 def group_exists(name: str) -> bool:
+    """Checks the system group database.
+
+    Args:
+        name: Name to look up.
+
+    Returns:
+        True if the group exists.
+    """
     try:
         grp.getgrnam(name)
         return True
@@ -66,6 +95,14 @@ def group_exists(name: str) -> bool:
 
 
 def run(cmd: list[str]) -> None:
+    """Runs an account management command.
+
+    Args:
+        cmd: Executable and arguments.
+
+    Raises:
+        SystemExit: The command returned a failure status.
+    """
     log(f"  exec: {' '.join(cmd)}")
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
@@ -76,6 +113,18 @@ def run(cmd: list[str]) -> None:
 
 
 def user_shell(user: dict, is_admin: bool) -> str:
+    """Selects a login shell for a new account.
+
+    Args:
+        user: Provisioned account settings.
+        is_admin: Whether to default to the administrator shell.
+
+    Returns:
+        The configured executable path.
+
+    Raises:
+        SystemExit: The requested shell is unknown.
+    """
     shell = user.get("shell")
     if shell is None:
         return ADMIN_SHELL if is_admin else SYSTEM_SHELL
@@ -86,10 +135,16 @@ def user_shell(user: dict, is_admin: bool) -> str:
 
 
 def ensure_user(name: str, user: dict, previous: set[str]) -> None:
-    """Create or update a managed user account."""
-    if name in PROTECTED_USERS:
-        return
+    """Creates or updates a validated managed account.
 
+    Args:
+        name: Validated login name.
+        user: Provisioned account settings.
+        previous: Names managed by the last successful apply.
+
+    Raises:
+        SystemExit: The account is unmanaged or an account operation fails.
+    """
     is_admin = user.get("isAdmin", False)
 
     if user_exists(name):
@@ -129,7 +184,14 @@ def ensure_user(name: str, user: dict, previous: set[str]) -> None:
 
 
 def ensure_authorized_keys_owner(name: str) -> None:
-    """Make per-user authorized_keys readable after dynamic user creation."""
+    """Assigns an existing key file to its provisioned user.
+
+    Args:
+        name: Login name that owns the file.
+
+    Raises:
+        SystemExit: The path is a symlink or a worker is required.
+    """
     key_path = SSH_KEYS_DIR / name
     try:
         key_path.lstat()
@@ -154,7 +216,14 @@ def ensure_authorized_keys_owner(name: str) -> None:
 
 
 def lock_user(name: str) -> None:
-    """Lock a managed user that is no longer in the config."""
+    """Disables login for an account removed from the configuration.
+
+    Args:
+        name: Previously managed login name.
+
+    Raises:
+        SystemExit: The account could not be locked.
+    """
     if name in PROTECTED_USERS:
         return
     if not user_exists(name):
@@ -164,7 +233,11 @@ def lock_user(name: str) -> None:
 
 
 def load_previous_managed() -> set[str]:
-    """Load the set of usernames that were previously managed."""
+    """Reads the previous account inventory.
+
+    Returns:
+        Managed names, or an empty set when no readable inventory exists.
+    """
     if not MANAGED_STATE.exists():
         return set()
     try:
@@ -177,7 +250,14 @@ def load_previous_managed() -> set[str]:
 
 
 def save_managed_state(names: set[str]) -> None:
-    """Persist the current set of managed usernames atomically."""
+    """Atomically replaces the managed account inventory.
+
+    Args:
+        names: Login names managed by this apply.
+
+    Raises:
+        OSError: The state could not be written or published.
+    """
     content = json.dumps(sorted(names), indent=2) + "\n"
     fd, tmp_path = tempfile.mkstemp(dir=str(MANAGED_STATE.parent), prefix=".managed-users-")
     closed = False
@@ -197,6 +277,11 @@ def save_managed_state(names: set[str]) -> None:
 
 
 def require_worker_for_data_config_mutation() -> None:
+    """Checks worker ownership before changing persistent state.
+
+    Raises:
+        SystemExit: A path touches /data/config outside a provisioning worker.
+    """
     data_config = Path("/data/config")
     paths = [
         USERS_JSON.resolve(strict=False),
@@ -210,6 +295,11 @@ def require_worker_for_data_config_mutation() -> None:
 
 
 def main() -> None:
+    """Reconciles local accounts and keys with the provisioned user inventory.
+
+    Raises:
+        SystemExit: The inventory is invalid or an account operation fails.
+    """
     require_worker_for_data_config_mutation()
     if not USERS_JSON.exists():
         log(f"no users state at {USERS_JSON}; skipping")
@@ -230,16 +320,14 @@ def main() -> None:
 
     # Create or update declared users.
     for username, user in users.items():
-        if not valid_username(username) and username not in PROTECTED_USERS:
-            log(f"  skipping invalid username: {username!r}")
+        if not valid_username(username):
+            log(f"  skipping invalid or protected username: {username!r}")
             continue
         is_admin = user.get("isAdmin", False)
         log(f"ensuring user: {username} (admin={is_admin})")
         ensure_user(username, user, previous)
         ensure_authorized_keys_owner(username)
-        # Only track non-protected users in managed state after collision checks pass.
-        if username not in PROTECTED_USERS:
-            current.add(username)
+        current.add(username)
 
     # Lock users that were managed before but are no longer declared.
     removed = previous - current

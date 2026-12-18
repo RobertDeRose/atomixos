@@ -369,10 +369,13 @@ def load_activation_policy(config_root: Path) -> dict[str, object]:
     if health_path.exists():
         try:
             required = json.loads(health_path.read_text())
-        except (json.JSONDecodeError, OSError):
-            return policy
-        if isinstance(required, list):
-            policy["required"] = [unit for unit in required if isinstance(unit, str)]
+        except (json.JSONDecodeError, OSError) as exc:
+            raise ActivationPolicyError(f"Invalid required unit manifest: {health_path}") from exc
+        if not isinstance(required, list) or not all(
+            isinstance(unit, str) and unit for unit in required
+        ):
+            raise ActivationPolicyError(f"Invalid required unit manifest: {health_path}")
+        policy["required"] = required
     policy["strict_units"] = False
     validate_runtime_activation_policy(config_root, policy, strict_units=False)
     return policy

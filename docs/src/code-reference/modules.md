@@ -1,9 +1,8 @@
 # NixOS Modules
 
-All NixOS modules live in `modules/`. `flake.nix` builds each system from `modules/base.nix`,
-`modules/build-configuration.nix`, and one hardware module (`hardware-rock64.nix`, `hardware-cm3.nix`, or
-`hardware-qemu.nix`). `base.nix` imports every service module. The two Rockchip board modules also import
-`hardware-rockchip.nix` for the settings they share.
+`flake.nix` combines `base.nix`, `build-configuration.nix` and a hardware module for each system.
+The Rockchip boards share `hardware-rockchip.nix`. DP105F also loads `kiosk-dp105f.nix`.
+`base.nix` imports the common service modules.
 
 ## Module Dependency Graph
 
@@ -20,11 +19,14 @@ flowchart TD
         direction LR
         ROCK64["hardware-rock64.nix"]
         CM3["hardware-cm3.nix"]
+        FRAME["hardware-dp105f.nix"]
         QEMU["hardware-qemu.nix"]
     end
 
     ROCK64 --> ROCKCHIP["hardware-rockchip.nix<br/>shared Rockchip board settings"]
     CM3 --> ROCKCHIP
+    FRAME --> ROCKCHIP
+    FLAKE -->|DP105F| KIOSK["kiosk-dp105f.nix"]
 
     subgraph IMPORTS["base.nix imports"]
         direction LR
@@ -44,6 +46,8 @@ flowchart TD
 
     BASE --> IMPORTS
     KERNEL -. shared baseline .-> ROCK64
+    KERNEL -. shared baseline .-> CM3
+    KERNEL -. shared baseline .-> FRAME
     KERNEL -. shared baseline .-> QEMU
 ```
 
@@ -51,16 +55,17 @@ flowchart TD
 
 Shared NixOS configuration for every target: filesystem layout, users, core services, and system packages.
 
-| Setting                | Value       | Notes                                  |
-|------------------------|-------------|----------------------------------------|
-| `system.stateVersion`  | `"25.11"`   | NixOS state version                    |
-| `networking.hostName`  | `"gateway"` |                                        |
-| `nix.enable`           | `false`     | No Nix daemon on the read-only root    |
-| `documentation.enable` | `false`     | Saves closure space                    |
-| `security.sudo.enable` | `false`     | Privilege escalation uses `run0`       |
-| `panic` kernel param   | `10`        | Reboot 10 seconds after a kernel panic |
-| `boot.panic_on_fail`   | set         | An initrd failure panics               |
-| `time.timeZone`        | `"UTC"`     |                                        |
+| Setting                | Value       | Notes                                                                |
+|------------------------|-------------|----------------------------------------------------------------------|
+| `atomixos.role`        | `"gateway"` | Selects LAN services and verification policy. DP105F sets `"kiosk"`. |
+| `system.stateVersion`  | `"25.11"`   | NixOS state version                                                  |
+| `networking.hostName`  | `"gateway"` |                                                                      |
+| `nix.enable`           | `false`     | No Nix daemon on the read-only root                                  |
+| `documentation.enable` | `false`     | Saves closure space                                                  |
+| `security.sudo.enable` | `false`     | Privilege escalation uses `run0`                                     |
+| `panic` kernel param   | `10`        | Reboot 10 seconds after a kernel panic                               |
+| `boot.panic_on_fail`   | set         | An initrd failure panics                                             |
+| `time.timeZone`        | `"UTC"`     |                                                                      |
 
 ### OverlayFS root
 
@@ -143,14 +148,13 @@ Services and scripts write to stdout and stderr; systemd routes that output thro
 
 ## kernel-config.nix
 
-Shared stripped ARM64 kernel baseline, imported by `hardware-rock64.nix`, `hardware-cm3.nix`, and `hardware-qemu.nix` so
-the board kernels and the VM kernel stay close. Each board builds `linux_latest` without the nixpkgs common config and
-layers these fragments, then its own options:
+The hardware modules combine the stripped ARM64 baseline with platform and device options.
+The Rockchip boards use the `rockchip` fragment. QEMU uses the shared baseline with virtual devices.
 
 - `baseKernelConfig`: the common baseline.
 - `optionalKernelConfig`: USB serial support (`USB_SERIAL_FTDI_SIO`, `USB_SERIAL_CP210X` as modules).
 - `rockchipKernelConfig`: the Rockchip board layer. It limits SoC support to `ARCH_ROCKCHIP`, disables PCI, unused
-  filesystems, and the audio drivers neither board uses, and builds the USB Ethernet drivers as modules: `USB_USBNET`,
+  filesystems and unused audio drivers. It builds the USB Ethernet drivers as modules, including `USB_USBNET`,
   `USB_RTL8152`, `USB_NET_AX88179_178A`, `USB_NET_CDCETHER`.
 
 | Category     | Options                                                    | Build                    |
@@ -177,19 +181,8 @@ Rock64 (RK3328) kernel options, device tree, U-Boot environment access, and RAUC
   enabled with the `external` backend.
 - `/etc/fw_env.config` points the U-Boot environment tools at SPI flash: `/dev/mtd0 0x140000 0x2000 0x1000`.
 - The WAN NIC is matched by `atomixos.network.wanLinkMatch.Path = "platform-ff540000.ethernet"`.
-- RAUC is enabled (compatible `rock64`) with these slots:
-
-```nix
-atomixos.rauc = {
-  enable = lib.mkDefault true;
-  slots = {
-    boot0 = "/dev/mmcblk1p1";     # boot-a
-    boot1 = "/dev/mmcblk1p3";     # boot-b
-    rootfs0 = "/dev/mmcblk1p2";   # rootfs-a
-    rootfs1 = "/dev/mmcblk1p4";   # rootfs-b
-  };
-};
-```
+- Sets `boot.initrd.systemd.repart.device` to `/dev/mmcblk1`. The [Rockchip module](#hardware-rockchipnix)
+  derives the mount and slot paths. RAUC uses compatible `rock64`.
 
 ## hardware-cm3.nix
 
@@ -199,8 +192,8 @@ Radxa CM3 (RK3566) on the CM3 IO Board. See [Radxa CM3](../cm3.md).
   power domains, the TCS4525 CPU regulator (`REGULATOR_FAN53555`), and SCMI clocks and cpufreq. It has no audio: the
   CM3 IO device tree defines no RK809 codec card, and its HDMI sound card needs display drivers the kernel leaves out.
 - The `rockchip/rk3566-radxa-cm3-io.dtb` device tree.
-- Fixed `/dev/mmcblk0pN` eMMC paths for `/boot`, `/data`, systemd-repart, and the RAUC slots; RAUC compatible
-  `radxa-cm3-io`.
+- Sets `boot.initrd.systemd.repart.device` to `/dev/mmcblk0` for the [shared slot layout](#hardware-rockchipnix).
+  RAUC uses compatible `radxa-cm3-io`.
 - `/etc/fw_env.config` points at the two redundant U-Boot environment copies in the eMMC boot gap (`0x3F8000` and
   `0x3F0000`, 32 KiB each).
 - The WAN NIC (GMAC1) is matched by `atomixos.network.wanLinkMatch.Path = "platform-fe010000.ethernet"`.
@@ -209,12 +202,49 @@ Radxa CM3 (RK3566) on the CM3 IO Board. See [Radxa CM3](../cm3.md).
 - Sets `atomixos.watchdog.bootloaderStarted`, because its U-Boot starts the watchdog before the kernel, and builds in
   `WATCHDOG_HANDLE_BOOT_ENABLED` so the kernel feeds it until systemd takes over.
 
+## hardware-dp105f.nix
+
+C-Link CL-RK3326-DP105F (Pastigio FRAME156). See the [frame guide](../dp105f.md).
+
+- Selects the kiosk role and RAUC compatible `pastigio-frame156`. Adds display, touch, power and SDIO
+  support to the Rockchip kernel, with the LT8911EXB bridge patch, RK915 quirks and external RK915 module.
+  Linux uses `rockchip/rk3326-dp105f.dtb`.
+- Targets microSD (`/dev/mmcblk0`). Initrd requires an SD card on `ff370000.mmc` before repartitioning.
+  `fw_env.config` points at the two [raw environment copies](derivations.md#uboot-mmcnix).
+  Boot A uses a restrictive FAT mask to protect WiFi credentials.
+- Matches the WiFi uplink on `platform-ff380000.mmc`. Before the supplicant and first boot start,
+  `wifi-seed.service` copies `wpa_supplicant.conf` from boot A to `/data/wifi/`.
+  Verification requires the supplicant, networkd, resolved and a managed uplink.
+  The optional wired interface retains the management address.
+- Links the watchdog at `ff1e0000` to `/dev/watchdog-internal`, enables bootloader handoff checks
+  and lets the `video` group adjust backlight brightness and power.
+
+## kiosk-dp105f.nix
+
+Runs Chromium under Cage as `kiosk`. The module adds `kiosk.service` to the required services and
+enables [sustained verification](#os-verificationnix) on first boot.
+
+| Option under `atomixos.kiosk` | Default   | Contract                                                |
+|-------------------------------|-----------|---------------------------------------------------------|
+| `display.rotation`            | `"90"`    | `normal`, `90`, `180` or `270` as a string              |
+| `display.output`              | `"DSI-1"` | Exact Wayland output name for the panel and touchscreen |
+
+`kiosk-seed.service` imports the [optional dashboard URL](../dp105f.md#configure-wifi-and-the-dashboard)
+into `/data/kiosk/dashboard.url` before the kiosk and first boot start.
+
+The launcher prefers the configured connector and falls back to the first output reported by `wlr-randr`.
+The hardware module sets `WL_OUTPUT` for `silead_ts` through udev before Cage starts. This associates
+touch with the configured display so the compositor can apply rotation on top of the device tree's axis
+correction. Fallback does not change that mapping. See [display orientation](../dp105f.md#display-orientation).
+
 ## hardware-rockchip.nix
 
-Settings shared by the Rock64 and CM3 modules:
+Settings shared by Rock64, CM3 and DP105F:
 
+- the stripped kernel package and a common storage layout. The repart disk supplies boot A/B on
+  partitions 1/3, root A/B on 2/4 and persistent data on 5;
 - no NixOS-managed bootloader, and `vfat`/`f2fs` support in both boot stages;
-- systemd-repart `discard = false`, which protects SPL and U-Boot in the eMMC gap;
+- systemd-repart `discard = false`, which preserves the raw loader and environment area;
 - `/boot` as a `noauto` mount that only first boot mounts, briefly, because RAUC refuses to install to a mounted slot;
 - Realtek USB NIC firmware (`nix/rtl815x-firmware.nix`);
 - the `ttyS2` serial getty at 1.5 Mbaud (UART2), always restarted;
@@ -255,12 +285,12 @@ atomixos.rauc = {
 Deterministic NIC naming and systemd-networkd configuration. Predictable interface names are disabled. See
 [NIC Naming](../architecture/network-topology.md#nic-naming) for how the names are chosen.
 
-| Option                          | Default                                   | Description                                    |
-|---------------------------------|-------------------------------------------|------------------------------------------------|
-| `atomixos.network.wanInterface` | `"wan"`                                   | WAN interface name used by every service       |
-| `atomixos.network.lanInterface` | `"lan"`                                   | LAN interface name used by every service       |
-| `atomixos.network.wanLinkMatch` | `null` (set per board)                    | `.link` `[Match]` settings for the onboard NIC |
-| `atomixos.network.lanLinkMatch` | `Driver = "r8152 ax88179_178a cdc_ether"` | `.link` `[Match]` settings for the USB adapter |
+| Option                          | Default                                   | Description                                       |
+|---------------------------------|-------------------------------------------|---------------------------------------------------|
+| `atomixos.network.wanInterface` | `"wan"`                                   | WAN interface name used by every service          |
+| `atomixos.network.lanInterface` | `"lan"`                                   | LAN interface name used by every service          |
+| `atomixos.network.wanLinkMatch` | `null` (set per board)                    | `.link` `[Match]` settings for the board’s uplink |
+| `atomixos.network.lanLinkMatch` | `Driver = "r8152 ax88179_178a cdc_ether"` | `.link` `[Match]` settings for the USB adapter    |
 
 | Link file | Match          | Result       |
 |-----------|----------------|--------------|
@@ -305,8 +335,11 @@ ports plus the platform-required ones (TCP 22, 53, 8080; UDP 53, 67, 68, 123).
 
 ## lan-gateway.nix
 
-DHCP, DNS, and NTP for isolated LAN devices. Fallback values come from `defaults/lan.json` (installed at
-`/etc/atomixos/lan-defaults.json`); `lan-gateway-apply.service` renders the provisioned values.
+Both roles apply the static LAN address for management. The kiosk omits dnsmasq and runs chrony
+in client mode (`port 0`). Only gateways serve DHCP, DNS and NTP to isolated LAN devices.
+The same gateway configuration adds `dnsmasq.service` and the LAN application check to slot verification.
+`lan-gateway-apply.service` renders provisioned settings, falling back to `defaults/lan.json`
+installed at `/etc/atomixos/lan-defaults.json`.
 
 | dnsmasq setting               | Value                                                                  |
 |-------------------------------|------------------------------------------------------------------------|
@@ -329,19 +362,19 @@ provisioned LAN address.
 
 RAUC A/B configuration. Defines `atomixos.rauc.*` and maps it onto the upstream NixOS `services.rauc` module.
 
-| Option                    | Type            | Default                   | Description                                         |
-|---------------------------|-----------------|---------------------------|-----------------------------------------------------|
-| `enable`                  | bool            | `false`                   | Enable RAUC (both boards set it to `true`)          |
-| `compatible`              | string          | `"rock64"`                | RAUC compatible string (`radxa-cm3-io` on the CM3)  |
-| `bootloader`              | enum            | `"uboot"`                 | `barebox`, `grub`, `uboot`, `efi`, `custom`, `noop` |
-| `statusFile`              | string          | `/data/rauc/status.raucs` | RAUC status file                                    |
-| `bundleFormats`           | list of strings | `["-plain" "+verity"]`    | Allowed bundle formats                              |
-| `keyringCert`             | path or null    | `null`                    | Production RAUC CA certificate                      |
-| `allowDevelopmentKeyring` | bool            | `true`                    | Allow the repository development CA                 |
-| `slots.boot0`             | string          | (required)                | Boot slot A device                                  |
-| `slots.boot1`             | string          | (required)                | Boot slot B device                                  |
-| `slots.rootfs0`           | string          | (required)                | Rootfs slot A device                                |
-| `slots.rootfs1`           | string          | (required)                | Rootfs slot B device                                |
+| Option                    | Type            | Default                   | Description                                                                   |
+|---------------------------|-----------------|---------------------------|-------------------------------------------------------------------------------|
+| `enable`                  | bool            | `false`                   | Enable RAUC (enabled on all Rockchip boards)                                  |
+| `compatible`              | string          | `"rock64"`                | RAUC compatible string (`radxa-cm3-io` on CM3, `pastigio-frame156` on DP105F) |
+| `bootloader`              | enum            | `"uboot"`                 | `barebox`, `grub`, `uboot`, `efi`, `custom`, `noop`                           |
+| `statusFile`              | string          | `/data/rauc/status.raucs` | RAUC status file                                                              |
+| `bundleFormats`           | list of strings | `["-plain" "+verity"]`    | Allowed bundle formats                                                        |
+| `keyringCert`             | path or null    | `null`                    | Production RAUC CA certificate                                                |
+| `allowDevelopmentKeyring` | bool            | `true`                    | Allow the repository development CA                                           |
+| `slots.boot0`             | string          | (required)                | Boot slot A device                                                            |
+| `slots.boot1`             | string          | (required)                | Boot slot B device                                                            |
+| `slots.rootfs0`           | string          | (required)                | Rootfs slot A device                                                          |
+| `slots.rootfs1`           | string          | (required)                | Rootfs slot B device                                                          |
 
 Production builds set `keyringCert` to the production RAUC CA and `allowDevelopmentKeyring = false`, and add the
 production signing certificate to `atomixos.clock.floorCertificates` so the boot clock never starts before it. With the
@@ -369,7 +402,7 @@ the backends, devices, and timeout limits are in
   and `WatchdogDevice`, and `watchdog-device-check.service` logs a warning if systemd holds no watchdog device.
 - With both `false`, none of those manager settings is set.
 - With `bootloaderStarted = true`, the kernel command line gets `watchdog.open_timeout=<openTimeoutSec>`. Board modules
-  set it to match their U-Boot build: `hardware-cm3.nix` sets it, `hardware-rock64.nix` does not.
+  set it to match their U-Boot build: CM3 and DP105F set it. Rock64 leaves it disabled.
 - On RAUC-enabled systems, `watchdog-boot-count.service` runs before `rauc.service` and logs boot-count and rollback
   state through `scripts/watchdog-boot-count.sh`.
 
@@ -395,7 +428,16 @@ than the floor is never saved, and each save is flushed (file, then directory) b
 
 ## os-verification.nix
 
-Post-update health check. Created only when RAUC is enabled.
+With RAUC enabled, `os-verification.service` runs on each boot after provisioning. When requested,
+first boot uses the same [checks](scripts.md#os-verificationsh) before confirming the slot.
+`nix/verification.nix` supplies both callers with the script, dependencies and environment.
+
+| Option under `atomixos.verification` | Default | Purpose                                                           |
+|--------------------------------------|---------|-------------------------------------------------------------------|
+| `services`                           | `[ ]`   | Additional units that must stay active. Common checks always run. |
+| `onFirstBoot`                        | `false` | Run sustained checks during initial provisioning.                 |
+| `requireManagedWan`                  | `false` | Reject an unmanaged or unlisted networkd uplink.                  |
+| `lanApplyUnit`                       | `null`  | Require this unit to succeed and verify the LAN address when set. |
 
 | Setting   | Value                                             |
 |-----------|---------------------------------------------------|
@@ -424,17 +466,17 @@ OTA update polling. Created only when RAUC is enabled and `useHawkbit` is `false
 
 First-boot provisioning, the bootstrap API, and the root workers that apply and export configuration.
 
-| Unit                                          | Purpose                                                                                |
-|-----------------------------------------------|----------------------------------------------------------------------------------------|
-| `first-boot.service`                          | Runs `scripts/first-boot.sh` once (`ConditionPathExists=!/data/.completed_first_boot`) |
-| `atomixos-bootstrap.socket` / `.service`      | Socket-activated `atomixos-provision serve` on port 8080                               |
-| `atomixos-provision-apply.path` / `.service`  | Applies staged provisioning jobs as root                                               |
-| `atomixos-provision-apply-retry.timer`        | Retries finalizing retained provisioning claims                                        |
-| `atomixos-config-recover.service`             | Recovers an interrupted config promotion                                               |
-| `atomixos-provision-export.path` / `.service` | Exports allowlisted configuration bundles as root                                      |
-| `atomixos-provision-export.timer`             | Expires abandoned exports                                                              |
-| `quadlet-sync.service`                        | Syncs provisioned Quadlet units                                                        |
-| `atomixos-apply-users.service`                | Materializes managed users from provisioned config                                     |
+| Unit                                          | Purpose                                                                 |
+|-----------------------------------------------|-------------------------------------------------------------------------|
+| `first-boot.service`                          | Runs `scripts/first-boot.sh` until `/data/.completed_first_boot` exists |
+| `atomixos-bootstrap.socket` / `.service`      | Socket-activated `atomixos-provision serve` on port 8080                |
+| `atomixos-provision-apply.path` / `.service`  | Applies staged provisioning jobs as root                                |
+| `atomixos-provision-apply-retry.timer`        | Retries finalizing retained provisioning claims                         |
+| `atomixos-config-recover.service`             | Recovers an interrupted config promotion                                |
+| `atomixos-provision-export.path` / `.service` | Exports allowlisted configuration bundles as root                       |
+| `atomixos-provision-export.timer`             | Expires abandoned exports                                               |
+| `quadlet-sync.service`                        | Syncs provisioned Quadlet units                                         |
+| `atomixos-apply-users.service`                | Materializes managed users from provisioned config                      |
 
 `first-boot.service` and `os-verification.service` are mutually exclusive through the
 `/data/.completed_first_boot` sentinel. The bootstrap socket listens on `0.0.0.0:8080` with the `network` transport and

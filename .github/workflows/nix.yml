@@ -46,6 +46,35 @@ jobs:
         # Each runner evaluates its own platform without building checks.
         run: ./scripts/nix-with-build-config.sh flake check --no-build --system "${{ matrix.system }}"
 
+  dp105f:
+    # Exercise resolved kernel and U-Boot settings without proprietary inputs.
+    name: Boot payloads and image layout
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: cachix/install-nix-action@96951a368ba55167b55f1c916f7d416bac6505fe # v31.10.3
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
+        with:
+          # Pin the cache daemon build too; without this the action downloads its latest main build.
+          source-revision: 58598f7d5b3112e0a7edd335ef6b3769ccc8637d
+          use-flakehub: false
+          diagnostic-endpoint: ""
+      - name: Verify boot payloads, image layout and flash selection
+        run: |
+          ./scripts/nix-with-build-config.sh build --no-link --print-build-logs \
+            .#checks.aarch64-linux.build-config-workflow \
+            .#checks.aarch64-linux.boot-partition-size \
+            .#checks.aarch64-linux.dp105f-board
+
   uboot-scripts:
     # Separate job, so it runs in parallel with the evaluations above.
     name: U-Boot scripts (sandbox)

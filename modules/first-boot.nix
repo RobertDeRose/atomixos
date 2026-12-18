@@ -1,13 +1,8 @@
-# First-boot initialization — runs once on initial device boot.
+# First-boot initialization — retries until provisioning and slot confirmation succeed.
 #
-# Imports provisioning state and writes a sentinel file
-# (/data/.completed_first_boot) so it never runs again. When RAUC is enabled,
-# it also marks the current slot good because there is no health manifest or
-# container image state yet on first boot.
-#
-# os-verification.service has the inverse condition — it only runs after
-# the sentinel exists (i.e. on all boots AFTER the first) and only when RAUC
-# confirmation is enabled.
+# Import provisioning state and, when RAUC is enabled, confirm the initial
+# slot after the required checks. The sentinel hands later boots over to
+# os-verification.service.
 {
   config,
   lib,
@@ -43,32 +38,9 @@ let
   quadletSyncScript = pkgs.writeShellScript "quadlet-sync" (
     builtins.readFile ../scripts/quadlet-sync.sh
   );
-  provisionCli = pkgs.python3Packages.buildPythonApplication {
-    pname = "atomixos-provision";
-    version = "0.1.0";
-    pyproject = true;
-
-    src = ../scripts/atomixos_provision;
-
-    build-system = [ pkgs.python3Packages.hatchling ];
-    dependencies = [
-      pkgs.python3Packages.click
-      pkgs.python3Packages.jsonschema
-      pkgs.python3Packages.litestar
-      pkgs.python3Packages.uvicorn
-    ];
-
-    postInstall = ''
-      mkdir -p "$out/share/atomixos"
-      install -m0644 ${../scripts/atomixos_provision/assets/atomixos.png} "$out/share/atomixos/atomixos.png"
-      install -m0644 ${../scripts/atomixos_provision/assets/config_dropzone.png} "$out/share/atomixos/config_dropzone.png"
-      install -m0644 ${../schemas/config.schema.json} "$out/share/atomixos/config.schema.json"
-      install -m0644 ${../defaults/lan.json} "$out/share/atomixos/lan-defaults.json"
-    '';
-
-    # Tests require NixOS VM environment
-    doCheck = false;
-  };
+  provisionCli = import ../nix/provision-cli.nix { inherit pkgs; };
+  verifyFirstBoot = config.atomixos.rauc.enable && config.atomixos.verification.onFirstBoot;
+  verification = import ../nix/verification.nix { inherit config lib pkgs; };
   configRecoveryScript = pkgs.writeShellScript "atomixos-config-recover" ''
     set -euo pipefail
     export ATOMIXOS_PROVISION_WORKER_ACTIVE=1
@@ -319,11 +291,13 @@ in
       "atomixos-config-recover.service"
       "data.mount"
       "multi-user.target"
-    ];
+    ]
+    ++ lib.optionals verifyFirstBoot verification.dependencies;
     requires = [ "atomixos-config-recover.service" ];
     wants = [
       "data.mount"
-    ];
+    ]
+    ++ lib.optionals verifyFirstBoot verification.dependencies;
     wantedBy = [ "multi-user.target" ];
 
     # Only run if the sentinel does NOT exist (first boot only)
@@ -346,8 +320,16 @@ in
         pkgs.zstd
         pkgs.util-linux
         provisionCli
-      ];
-    environment = firstBootEnv;
+      ]
+      ++ lib.optionals verifyFirstBoot verification.path;
+    environment =
+      firstBootEnv
+      // lib.optionalAttrs verifyFirstBoot (
+        verification.environment
+        // {
+          ATOMIXOS_FIRST_BOOT_VERIFY = toString verification.script;
+        }
+      );
 
     serviceConfig = {
       Type = "oneshot";

@@ -30,14 +30,6 @@ in
   # The onboard RK3328 GMAC is the WAN port.
   atomixos.network.wanLinkMatch.Path = "platform-ff540000.ethernet";
 
-  # ── Boot partition ────────────────────────────────────────────────────────────
-  # Boot slot A's FAT partition, whichever slot is active; hardware-rockchip.nix
-  # keeps /boot unmounted at runtime.
-  fileSystems."/boot" = {
-    device = "/dev/mmcblk1p1";
-    fsType = "vfat";
-  };
-
   # Initrd repart cannot infer the backing disk from our overlay root, so point
   # it at the Rock64 eMMC device explicitly when creating the data partition.
   boot.initrd.systemd.repart.device = "/dev/mmcblk1";
@@ -57,14 +49,6 @@ in
 
   # ── Kernel ───────────────────────────────────────────────────────────────────
 
-  boot.kernelPackages = pkgs.linuxPackagesFor (
-    pkgs.linux_latest.override {
-      enableCommonConfig = false;
-      autoModules = false;
-      ignoreConfigErrors = true;
-    }
-  );
-
   # Custom kernel configuration: strip to RK3328 essentials.
   # Built-in (=y): eMMC, Ethernet, USB host, watchdog, squashfs, f2fs.
   # Modules (=m): selected USB Ethernet and USB serial peripherals.
@@ -72,11 +56,7 @@ in
     {
       name = "rock64-stripped";
       patch = null;
-      structuredExtraConfig =
-        kernelConfig.baseKernelConfig
-        // kernelConfig.optionalKernelConfig
-        // kernelConfig.rockchipKernelConfig
-        // rock64KernelConfig;
+      structuredExtraConfig = kernelConfig.rockchip // rock64KernelConfig;
     }
   ];
 
@@ -123,19 +103,6 @@ in
     "overlay"
     "dm_mod"
   ];
-
-  # ── RAUC slot device paths (eMMC) ──────────────────────────────────────────
-  # These map to the GPT partition layout after initrd repartitioning:
-  #   p1 = boot A (vfat), p2 = rootfs A, p3 = boot B (vfat), p4 = rootfs B
-  atomixos.rauc = {
-    enable = lib.mkDefault true;
-    slots = {
-      boot0 = "/dev/mmcblk1p1";
-      boot1 = "/dev/mmcblk1p3";
-      rootfs0 = "/dev/mmcblk1p2";
-      rootfs1 = "/dev/mmcblk1p4";
-    };
-  };
 
   # ── Serial console (UART2) ─────────────────────────────────────────────────
   # hardware-rockchip.nix enables the ttyS2 getty and the `_RUT_OH_` serial

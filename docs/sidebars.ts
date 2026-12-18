@@ -45,6 +45,7 @@ const sidebars: SidebarsConfig = {
       [
         doc('provisioning/flash-image', 'Flash an Image'),
         doc('cm3', 'Radxa CM3 IO Board'),
+        doc('dp105f', 'CL-RK3326-DP105F Frame'),
         doc('provisioning/lan-range', 'LAN Range'),
         doc('provisioning/fleet-bootstrap', 'Fleet Bootstrap'),
         doc('operations/ntp-settings', 'NTP Settings'),

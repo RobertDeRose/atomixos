@@ -1,18 +1,17 @@
 # First-Boot Local Provisioning
 
-AtomixOS provisions a freshly flashed or reset device from one validated `config.toml`. The device looks for that file
-on the boot partition (only on a fresh flash), then on removable USB media, and finally offers a local bootstrap
-console. The accepted configuration is stored under `/data/config`, rendered into runtime configuration, and applied
-before the first slot is confirmed. The original plan is in the [design record](design.md); Beads tracks the work under
-`atomixos-ehv`.
+AtomixOS provisions a freshly flashed or reset device from one validated `config.toml`. The device stores the
+accepted configuration under `/data/config`, renders it into runtime configuration and applies it before confirming
+the first slot. The [design record](design.md) describes the provisioning contract.
 
 ## What changed for users
 
 - A freshly flashed image prefers `/boot/config.toml`, then USB media, then the bootstrap console.
-- A reprovisioned device skips the stale boot-partition file and prefers USB before the console.
+- A reprovisioned gateway skips the stale boot-partition file and prefers USB before the console.
+- For the DP105F, see [first-boot exceptions](../../architecture/update-rollback.md#first-boot-exception).
 - **Operators** can upload or paste a configuration in the console and download the accepted file.
 - Provisioning must set up admin SSH access, required services, and health requirements before the slot is confirmed.
-- After provisioning, the console listens only on the configured LAN address.
+- After provisioning, the gateway console listens only on the configured LAN address.
 
 ## How it fits in
 
@@ -22,7 +21,7 @@ units stay under `/data/config/quadlet` and are synchronized to the standard roo
 
 ## Running it
 
-- Wiping `/data` returns a device to provisioning mode without replaying `/boot/config.toml`.
+- Wiping `/data` returns a device to provisioning mode. Remove old seed files from boot A before resetting a frame.
 - A failed import, runtime apply, or required health check leaves the current slot unconfirmed.
 - The bootstrap console is for provisioning and recovery, not general device management.
 
@@ -40,6 +39,7 @@ and desired-state contract and adds asynchronous jobs and a privilege-separated 
 
 - `nix/tests/initrd-fresh-flash-marker.nix`: fresh-flash detection in the initrd.
 - `nix/tests/first-boot-source-discovery.nix`: source order and reprovisioning.
+- `tests/test_kiosk_role.py`: frame retries, activation failures and slot confirmation.
 - `nix/tests/first-boot-provision.nix`: schema validation, import, rendering, the bootstrap UI, and runtime apply.
 
 ## Related pages

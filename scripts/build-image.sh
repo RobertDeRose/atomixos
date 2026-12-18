@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
-# Build a flashable disk image for the Rock64 eMMC.
-# Called from the Nix derivation — variables are substituted by Nix:
-#   @bootPartition@ — path to the shared boot partition image
-#   @squashfs@     — path to squashfs image directory (contains rootfs.squashfs)
-#   @out@          — Nix output path
+# Build a flashable disk image with optional raw Rockchip loaders.
+# nix/image.nix substitutes these inputs before execution. Nix supplies $out at runtime.
+#   Payloads    @imageBootloader@ (empty for chain-loading), @bootPartition@, @squashfs@
+#   Disk        @imageName@, @gptTailSlackMiB@
+#   Boot slots  @bootStartMiB@, @bootSizeMiB@, @bootTypeGuid@, @bootLabelA@, @bootLabelB@
+#   Root slots  @rootfsStartMiB@, @rootfsSizeMiB@, @rootfsTypeGuid@, @rootfsLabelA@, @rootfsLabelB@
 # shellcheck disable=SC2154  # Variables are injected by Nix substitute
 set -euo pipefail
 
 # ── Partition layout (sizes in MiB) ───────────────────────────────────────────
 #
 # Offset     Size       Content
-# 0          16 MiB     U-Boot (raw, idbloader @ sector 64, u-boot.itb @ sector 16384)
+# 0          16 MiB     GPT metadata, optional raw loaders and reserved environment space
 # 16 MiB     128 MiB    boot slot A (vfat) — kernel + DTB + boot.scr
 # 144 MiB    1024 MiB   rootfs slot A (squashfs, Linux root aarch64 type)
 # Slot B and /data are created by initrd systemd-repart on first boot,
-# using the remaining eMMC space.
+# using the remaining disk space.
 #
 # Boot partitions use the xbootldr type, and rootfs uses the Linux root
 # aarch64 type.
@@ -44,13 +45,14 @@ IMAGE="$out/@imageName@"
 log "Creating ${IMAGE_SIZE_MIB} MiB sparse image..."
 truncate -s "${IMAGE_SIZE_MIB}M" "$IMAGE"
 
-# ── Write U-Boot ──────────────────────────────────────────────────────────────
-
-log "Writing U-Boot idbloader.img to sector 64..."
-dd if="@uboot@/idbloader.img" of="$IMAGE" seek=64 conv=notrunc bs=512 status=none
-
-log "Writing U-Boot u-boot.itb to sector 16384..."
-dd if="@uboot@/u-boot.itb" of="$IMAGE" seek=16384 conv=notrunc bs=512 status=none
+# Chain-loaded boards boot from a different device.
+image_bootloader="@imageBootloader@"
+if [[ -n "$image_bootloader" ]]; then
+	log "Writing U-Boot idbloader.img to sector 64..."
+	dd if="$image_bootloader/idbloader.img" of="$IMAGE" seek=64 conv=notrunc bs=512 status=none
+	log "Writing U-Boot u-boot.itb to sector 16384..."
+	dd if="$image_bootloader/u-boot.itb" of="$IMAGE" seek=16384 conv=notrunc bs=512 status=none
+fi
 
 # ── Create GPT partition table ────────────────────────────────────────────────
 
@@ -87,5 +89,4 @@ log "  @bootLabelB@   (vfat, ${BOOT_A_SIZE_MIB} MiB)  — created on first boot 
 log "  @rootfsLabelB@ (${ROOTFS_A_SIZE_MIB} MiB)       — created on first boot by initrd systemd-repart"
 log "  data     — created on first boot by initrd systemd-repart"
 log ""
-log "Flash with: dd if=$IMAGE of=/dev/mmcblkN bs=4M status=progress"
-log "Or use a tool like Etcher."
+log "Verify the board and target media before flashing. See the board guide."

@@ -1,10 +1,6 @@
 #!/usr/bin/env bash
-# First-boot initialization — runs once on initial device boot.
-#
-# On first boot there is no health manifest and container images have not
-# been pulled yet, so the normal os-verification health check cannot pass.
-# This script confirms the current boot slot via RAUC so U-Boot's RAUC
-# bootmeth knows this slot is good and stops decrementing the try counter.
+# Retry until /data/.completed_first_boot exists. Initial activation owns slot
+# confirmation because required applications must be provisioned and pulled first.
 set -euo pipefail
 
 log() { echo "[first-boot] $*"; }
@@ -21,6 +17,7 @@ BOOTSTRAP_TRANSPORT="${ATOMIXOS_BOOTSTRAP_TRANSPORT:-network}"
 LAN_SETTINGS_FILE="$CONFIG_ROOT/lan-settings.json"
 APPLY_USERS_SCRIPT="${ATOMIXOS_APPLY_USERS_SCRIPT:-./scripts/apply-users.py}"
 
+# Keep LAN validation aligned with read_gateway_ip in os-verification.sh.
 read_bootstrap_host() {
 	local default_host
 	if [ -n "${ATOMIXOS_BOOTSTRAP_HOST:-}" ]; then
@@ -55,11 +52,12 @@ ensure_rauc_env() {
 	fi
 
 	log "Seeding missing persistent U-Boot environment for RAUC"
-	fw_setenv BOOT_ORDER "A B"
-	fw_setenv BOOT_A_LEFT 3
+	fw_setenv BOOT_ORDER "A B" || return 1
+	fw_setenv BOOT_A_LEFT 3 || return 1
 	fw_setenv BOOT_B_LEFT 3
 }
 
+# Keep the slot parser aligned with current_boot_slot in os-verification.sh.
 current_boot_slot() {
 	local arg
 	if [ -n "${ATOMIXOS_BOOT_SLOT:-}" ]; then
@@ -77,8 +75,8 @@ current_boot_slot() {
 	return 1
 }
 
-is_fresh_flash() {
-	[ -f "$INITRD_MARKER" ]
+can_read_boot_seed() {
+	[ -f "$INITRD_MARKER" ] || [ "${ATOMIXOS_RETRY_BOOT_SEED:-0}" = 1 ]
 }
 
 find_usb_config() {
@@ -110,13 +108,12 @@ find_usb_config() {
 
 # /boot is boot slot A, which RAUC overwrites while slot B runs, so it is never
 # mounted at runtime. Mount it read-only from its fstab entry only to read the
-# fresh-flash seed. Where /boot is already mounted or has no fstab entry, read
+# provisioning seed. Where /boot is already mounted or has no fstab entry, read
 # the path as it is.
 BOOT_SEED_MOUNTED=0
 
 # Returns 0 with a seed, 1 without one, and 2 when the configured /boot cannot
-# be mounted. A fresh flash is seen only once, so a seed hidden by a failed
-# mount must stop discovery instead of falling through to another source.
+# be mounted. A failed mount must never hide a seed and select another source.
 open_boot_seed() {
 	local boot_dir="${BOOT_CONFIG_PATH%/*}"
 	local attempt
@@ -129,7 +126,7 @@ open_boot_seed() {
 			[ "$attempt" -lt 3 ] && sleep 1
 		done
 		if [ "$BOOT_SEED_MOUNTED" != 1 ]; then
-			log "ERROR: could not mount $boot_dir to read the fresh-flash seed"
+			log "ERROR: could not mount $boot_dir to read the provisioning seed"
 			return 2
 		fi
 	fi
@@ -195,7 +192,7 @@ sync_quadlet_units() {
 			fi
 		fi
 	else
-		mkdir -p "$QUADLET_ACTIVE_DIR"
+		mkdir -p "$QUADLET_ACTIVE_DIR" || return 1
 		if ! first-boot-provision sync-quadlet "$CONFIG_ROOT" "$QUADLET_ACTIVE_DIR" "$APP_RUNTIME_QUADLET_DIR"; then
 			if has_required_units; then
 				log "ERROR: quadlet sync failed with required provisioned units"
@@ -206,10 +203,7 @@ sync_quadlet_units() {
 	fi
 }
 
-check_required_health() {
-	if ! has_required_units; then
-		return 0
-	fi
+require_healthy_apps() {
 	if ! first-boot-provision check-health "$CONFIG_ROOT"; then
 		log "ERROR: required provisioned services are not healthy"
 		return 1
@@ -219,53 +213,40 @@ check_required_health() {
 apply_managed_users() {
 	if command -v systemctl >/dev/null 2>&1; then
 		systemctl start atomixos-apply-users.service
-		return 0
+	else
+		log "WARNING: systemctl unavailable; applying managed users directly"
+		ATOMIXOS_PROVISION_WORKER_ACTIVE=1 \
+			ATOMIXOS_USERS_JSON="$CONFIG_ROOT/users.json" \
+			ATOMIXOS_MANAGED_STATE="$CONFIG_ROOT/managed-users.json" \
+			ATOMIXOS_SSH_KEYS_DIR="$CONFIG_ROOT/ssh-authorized-keys" \
+			"$APPLY_USERS_SCRIPT"
 	fi
-
-	log "WARNING: systemctl unavailable; applying managed users directly"
-	ATOMIXOS_PROVISION_WORKER_ACTIVE=1 \
-		ATOMIXOS_USERS_JSON="$CONFIG_ROOT/users.json" \
-		ATOMIXOS_MANAGED_STATE="$CONFIG_ROOT/managed-users.json" \
-		ATOMIXOS_SSH_KEYS_DIR="$CONFIG_ROOT/ssh-authorized-keys" \
-		"$APPLY_USERS_SCRIPT"
 }
 
 import_seed_config() {
 	local source_path="$1"
 	local status=0
 	log "Importing provisioning config from $source_path"
-	if ATOMIXOS_PROVISION_WORKER_ACTIVE=1 ATOMIXOS_KEEP_INITIAL_PROMOTION_PENDING=1 first-boot-provision import "$source_path" "$CONFIG_ROOT"; then
-		status=0
-	else
-		status=$?
-	fi
+	ATOMIXOS_PROVISION_WORKER_ACTIVE=1 ATOMIXOS_KEEP_INITIAL_PROMOTION_PENDING=1 \
+		first-boot-provision import "$source_path" "$CONFIG_ROOT" || status=$?
 	cleanup_seed_source "$source_path"
 	if [ "$status" -ne 0 ]; then
+		log "ERROR: failed to import provisioning config from $source_path"
 		return "$status"
 	fi
-	apply_managed_users
-	sync_quadlet_units
-	check_required_health
-	ATOMIXOS_PROVISION_WORKER_ACTIVE=1 first-boot-provision complete-initial "$CONFIG_ROOT"
 }
 
 has_valid_provisioning() {
 	[ ! -f "$PROMOTION_MARKER" ] && [ -f "$CONFIG_TOML" ] && first-boot-provision validate "$CONFIG_TOML" >/dev/null 2>&1
 }
 
-discover_and_import_provisioning() {
-	local seed_path="" usb_path boot_status
-	if has_valid_provisioning; then
-		log "Using existing provisioned config from $CONFIG_TOML"
-		apply_managed_users
-		sync_quadlet_units
-		check_required_health
-		return 0
-	fi
-
-	if is_fresh_flash; then
+# Keep the boot mount in this shell so the exit trap can always release it.
+find_seed() {
+	local boot_status
+	if can_read_boot_seed; then
 		if open_boot_seed; then
-			seed_path="$BOOT_CONFIG_PATH"
+			SEED_PATH="$BOOT_CONFIG_PATH"
+			return 0
 		else
 			boot_status=$?
 			close_boot_seed
@@ -274,21 +255,7 @@ discover_and_import_provisioning() {
 			fi
 		fi
 	fi
-	if [ -z "$seed_path" ] && usb_path="$(find_usb_config)"; then
-		seed_path="$usb_path"
-	fi
-
-	if [ -n "$seed_path" ]; then
-		import_seed_config "$seed_path"
-		return $?
-	fi
-
-	if ! bootstrap_web_console; then
-		return 1
-	fi
-	apply_managed_users
-	sync_quadlet_units
-	check_required_health
+	SEED_PATH="$(find_usb_config)" || SEED_PATH=""
 }
 
 SENTINEL="${ATOMIXOS_FIRST_BOOT_SENTINEL:-/data/.completed_first_boot}"
@@ -303,9 +270,30 @@ trap close_boot_seed EXIT
 
 BOOT_SLOT="$(current_boot_slot || true)"
 
-if ! discover_and_import_provisioning; then
-	log "ERROR: provisioning seed not found"
+# Calling a step with || disables errexit inside it. Each step must propagate its own failures.
+IMPORTED_SEED=0
+SEED_PATH=""
+if has_valid_provisioning; then
+	log "Using existing provisioned config from $CONFIG_TOML"
+else
+	find_seed || exit 1
+	if [ -n "$SEED_PATH" ]; then
+		import_seed_config "$SEED_PATH" || exit 1
+		IMPORTED_SEED=1
+	else
+		bootstrap_web_console || exit 1
+	fi
+fi
+
+# All sources must activate successfully before a seed promotion can be committed.
+apply_managed_users || {
+	log "ERROR: failed to apply managed users"
 	exit 1
+}
+sync_quadlet_units || exit 1
+require_healthy_apps || exit 1
+if [ "$IMPORTED_SEED" = 1 ]; then
+	ATOMIXOS_PROVISION_WORKER_ACTIVE=1 first-boot-provision complete-initial "$CONFIG_ROOT" || exit 1
 fi
 
 if ! has_valid_provisioning; then
@@ -319,7 +307,10 @@ if [ "$RAUC_ENABLED" = "1" ]; then
 		exit 1
 	fi
 
-	ensure_rauc_env
+	if [[ -n ${ATOMIXOS_FIRST_BOOT_VERIFY:-} ]]; then
+		"$ATOMIXOS_FIRST_BOOT_VERIFY" --no-commit || exit 1
+	fi
+	ensure_rauc_env || exit 1
 
 	log "Marking current slot as good via RAUC: $BOOT_SLOT"
 	if ! rauc status mark-good "$BOOT_SLOT"; then

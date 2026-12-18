@@ -36,14 +36,14 @@ The full documentation is published at <https://robertderose.github.io/atomixos/
 
 ## Supported Boards
 
-- Rock64 (RK3328, aarch64)
+- Rock64 (RK3328) and Radxa CM3 IO (RK3566) gateways with Ethernet uplinks
+- Experimental [DP105F frame](docs/src/dp105f.md) (RK3326) with a WiFi uplink, built locally
 
 ## Features
 
 - **Atomic OTA updates** -- installs to the inactive slot pair while the active slot stays online
 - **Automatic rollback** -- uses U-Boot boot-count fallback after repeated failed boots
-- **Hardware watchdog** -- always on for the CM3, started by U-Boot so a boot that stalls before
-  systemd still resets and rolls back; opt-in on Rock64, pending boot-stability validation
+- **Hardware watchdog** -- always on for CM3 and DP105F, opt-in on Rock64
 - **Local health-check confirmation** -- commits new slots only after service and manifest container checks pass
 - **Signed RAUC bundles** -- builds reproducible, signed `.raucb` artifacts from the flake
 - **Network isolation boundary** -- keeps LAN clients off the internet; only explicit application-layer proxying is
@@ -98,7 +98,7 @@ selectively bridges WAN and LAN with authentication.
 8. After 3 failed boots → U-Boot falls back to previous good slot
 ```
 
-On the CM3, U-Boot starts the hardware watchdog and systemd always holds it, so a boot that stalls
+On CM3 and DP105F, U-Boot starts the hardware watchdog and systemd takes it over, so a boot that stalls
 before systemd also counts as a failed boot. On Rock64, runtime enforcement stays disabled until
 boot stability is fully validated.
 
@@ -106,7 +106,7 @@ boot stability is fully validated.
 
 The read-only root filesystem contains the full NixOS system closure:
 
-- Stripped Linux 6.19 kernel (RK3328 drivers built-in, WiFi/BT as modules)
+- Board-specific Linux kernel with built-in boot drivers and an RK915 WiFi module on the DP105F
 - systemd, podman, openssh, chrony, dnsmasq, nftables, RAUC
 
 ### Authentication (EN18031)
@@ -167,7 +167,7 @@ mise run check
 # Evaluate the flake without building checks
 ./scripts/nix-with-build-config.sh flake check --no-build
 
-# Every build task requires --board rock64|cm3
+# Board packages require --board rock64|cm3|dp105f
 mise run build:squashfs --board rock64      # result-rock64-squashfs/
 mise run build:rauc-bundle --board rock64   # result-rock64-rauc-bundle/
 mise run build:boot-script --board rock64   # result-rock64-boot-script/
@@ -178,6 +178,10 @@ mise run build --board cm3                  # .gcroots/cm3/current/
 mise run build -- --board rock64 --lima
 mise run build -- --board rock64 --lima --vm my-builder
 ```
+
+The experimental [DP105F frame](docs/src/dp105f.md) needs local firmware. Build its microSD package with
+`mise run build --board dp105f` and its separate Android boot partition image with `mise run build:chainload`.
+Only Rock64 and CM3 have release artifacts.
 
 ## Running E2E Tests
 
@@ -310,11 +314,12 @@ All tasks are run with `mise run <task>`. Run `mise tasks` to list them.
 | `check`                 | Evaluate Linux targets, then run host-compatible checks       |
 | **Build**               |                                                               |
 | `build`                 | Build and retain board-specific artifacts (`--board`)         |
+|                         | Optional `-o <path>` copies the latest `.img` to a path       |
 | `build:squashfs`        | Build squashfs rootfs → `result-<board>-squashfs/`            |
 | `build:rauc-bundle`     | Build signed RAUC bundle → `result-<board>-rauc-bundle/`      |
 | `build:boot-script`     | Build U-Boot boot script → `result-<board>-boot-script/`      |
-|                         | Optional `-o <path>` copies the latest `.img` to a path       |
-|                         | All `build:*` tasks accept `--board`, `--lima`, `--vm <name>` |
+| `build:chainload`       | Build the DP105F chain-load image (omit the `--board` option) |
+|                         | All build tasks accept `--lima` and `--vm <name>`             |
 | **E2E Tests**           |                                                               |
 | `e2e`                   | Run the core 9-task E2E suite sequentially                    |
 | `e2e:rauc-slots`        | RAUC slot detection after boot                                |

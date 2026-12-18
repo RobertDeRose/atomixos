@@ -573,6 +573,16 @@ class TestValidateAgainstSchema:
 class TestLoadConfig:
     """Group tests for load_config."""
 
+    def test_kiosk_account_is_reserved(
+        self, minimal_config_toml: Path, schema_path: Path, monkeypatch
+    ):
+        """Reject the system kiosk account even alongside a valid admin."""
+        monkeypatch.setenv("ATOMIXOS_CONFIG_SCHEMA", str(schema_path))
+        with minimal_config_toml.open("a") as config:
+            config.write("\n[users.kiosk]\nisAdmin = false\n")
+        with pytest.raises(ProvisionError, match="reserved user name: 'kiosk'"):
+            load_config(minimal_config_toml)
+
     def test_minimal_valid(self, minimal_config_toml: Path, schema_path: Path, monkeypatch):
         monkeypatch.setenv("ATOMIXOS_CONFIG_SCHEMA", str(schema_path))
         result = load_config(minimal_config_toml)

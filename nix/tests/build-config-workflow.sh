@@ -15,6 +15,8 @@ cat >>"$fake_bin/nix" <<'EOF'
 set -euo pipefail
 printf 'dev=%s args=%s\n' "${ATOMIXOS_BUILD_DEV_CONFIG:-<unset>}" "$*" >>"${NIX_LOG:?}"
 
+printf 'fw=%s args=%s\n' "${ATOMIXOS_DP105F_FIRMWARE:-<unset>}" "$*" >>"${NIX_LOG}.fw"
+
 # The trailing space lets a pattern match a whole final argument.
 if [[ "${NIX_FAIL_MATCH:-}" && "$* " == *"$NIX_FAIL_MATCH"* ]]; then
   exit 23
@@ -44,12 +46,22 @@ if [[ "$output" ]]; then
     name=${installable#.#}
     target="$TEST_REPO/fake-output-${name//\//-}${FAKE_GENERATION:+-$FAKE_GENERATION}"
     mkdir -p "$target"
-    case "$name" in
-      rock64 | cm3)
+    source "$TEST_REPO/scripts/boards.sh"
+    if require_board "$name" 2>/dev/null; then
         mkdir -p "$target/image" "$target/rauc-bundle" "$target/uboot"
-        touch "$target/image/atomixos-$name-26.05.img" "$target/rauc-bundle/$name.raucb"
-        ;;
-    esac
+        # GPT signature at sector 1, raw loader only on gateways at sector 64.
+        {
+          head -c 512 /dev/zero
+          printf 'EFI PART'
+          head -c $((64 * 512 - 520)) /dev/zero
+          if [[ $name == dp105f ]]; then
+            head -c 4 /dev/zero
+          else
+            printf 'RK33'
+          fi
+        } >"$target/image/atomixos-$name-26.05.img"
+        touch "$target/rauc-bundle/$name.raucb"
+    fi
   fi
   printf '%s\n' "$output" >>"$TEST_REPO/retained.log"
   rm -f "$output"
@@ -63,6 +75,7 @@ EOF
 printf '#!%s\n' "$BASH" >"$fake_bin/limactl"
 cat >>"$fake_bin/limactl" <<'EOF'
 set -euo pipefail
+printf 'lima=%s\n' "$*" >>"${NIX_LOG:?}"
 while (($#)) && [[ "$1" != -- ]]; do
   shift
 done
@@ -73,6 +86,16 @@ chmod +x "$fake_bin/nix" "$fake_bin/mise" "$fake_bin/limactl"
 
 export NIX_LOG="$log"
 export PATH="$fake_bin:$PATH"
+
+# Clear inherited paths for all other boards and unrelated flakes.
+for output in .#dp105f .#dp105f.image path:.#dp105f .#packages.aarch64-linux.dp105f .#nixosConfigurations.dp105f.config; do
+	"$TEST_REPO/scripts/nix-with-build-config.sh" eval "$output"
+	grep -Fx "fw=$TEST_REPO/firmware/dp105f args=eval $output --impure" "$log.fw"
+done
+for output in .#rock64 .#cm3 other#dp105f .#dp105f-other; do
+	ATOMIXOS_DP105F_FIRMWARE=/unused "$TEST_REPO/scripts/nix-with-build-config.sh" eval "$output"
+	grep -Fx "fw=<unset> args=eval $output" "$log.fw"
+done
 
 # Caller-selected transport is removed when the repository has no local overlay.
 : >"$log"
@@ -131,7 +154,7 @@ if (cd "$TEST_REPO" && usage_board=unknown ./scripts/build.sh) \
 	echo "unknown board unexpectedly succeeded" >&2
 	exit 1
 fi
-grep -F "ERROR: unsupported board 'unknown'" "$TEST_REPO/invalid-board.err"
+grep -Fx "ERROR: unsupported board 'unknown' (expected rock64|cm3|dp105f)" "$TEST_REPO/invalid-board.err"
 test ! -s "$log"
 
 # A missing board is rejected rather than defaulting to ROCK64.
@@ -140,7 +163,7 @@ if (cd "$TEST_REPO" && ./scripts/build.sh) \
 	echo "build without a board unexpectedly succeeded" >&2
 	exit 1
 fi
-grep -F 'ERROR: choose a board with --board rock64|cm3' "$TEST_REPO/missing-board.err"
+grep -Fx 'ERROR: choose a board with --board rock64|cm3|dp105f' "$TEST_REPO/missing-board.err"
 test ! -s "$log"
 test "$(readlink "$TEST_REPO/.gcroots/rock64/current")" = "$rock64_target"
 
@@ -231,6 +254,22 @@ grep -F "dev=$TEST_REPO/build.dev.toml args=eval .#lib.effectiveBuildConfigurati
 grep -F 'args=build .#cm3 -o .gcroots/cm3/current.new --impure' "$log"
 rm "$TEST_REPO/build.dev.toml"
 
+# DP105F has its own retained build alongside both gateways.
+: >"$log"
+(cd "$TEST_REPO" && usage_board=dp105f ./scripts/build.sh) >"$TEST_REPO/dp105f.out"
+grep -Fx 'dev=<unset> args=build .#nixosConfigurations.dp105f.config.system.build.toplevel -o .gcroots/dp105f/toplevel.new --impure' "$log"
+grep -Fx 'dev=<unset> args=build .#dp105f -o .gcroots/dp105f/current.new --impure' "$log"
+sd_image=.gcroots/dp105f/current/image/atomixos-dp105f-26.05.img
+test -f "$TEST_REPO/$sd_image"
+test -f "$TEST_REPO/.gcroots/dp105f/current/rauc-bundle/dp105f.raucb"
+test -d "$TEST_REPO/.gcroots/dp105f/toplevel"
+grep -Fx "Image: $sd_image (0 MiB)" "$TEST_REPO/dp105f.out"
+test "$(readlink "$TEST_REPO/.gcroots/rock64/current")" = "$rock64_target"
+test "$(readlink "$TEST_REPO/.gcroots/cm3/current")" = "$cm3_target"
+
+# Flash tests use the images and retained roots created above.
+"$BASH" "$FLASH_TEST"
+
 # The supported task matrix routes only configuration-bearing project commands.
 grep -F '[tasks.check]' "$TEST_REPO/mise.toml"
 grep -F 'run = "hk check -a"' "$TEST_REPO/mise.toml"
@@ -238,17 +277,18 @@ if grep -F '[tasks."nix:check"]' "$TEST_REPO/mise.toml"; then
 	echo "unexpected duplicate nix:check task in mise configuration" >&2
 	exit 1
 fi
-# shellcheck disable=SC2016 # mise.toml holds the literal task variable.
-grep -F './scripts/nix-with-build-config.sh build ".#$board.squashfs"' "$TEST_REPO/mise.toml"
-# shellcheck disable=SC2016 # mise.toml holds the literal task variable.
-grep -F './scripts/nix-with-build-config.sh build ".#$board.rauc-bundle"' "$TEST_REPO/mise.toml"
-# shellcheck disable=SC2016 # mise.toml holds the literal task variable.
-grep -F './scripts/nix-with-build-config.sh build ".#$board.boot-script"' "$TEST_REPO/mise.toml"
+# Execute the standalone task commands with local Nix and Lima doubles.
+: >"$log"
+(cd "$TEST_REPO" && "$BUILD_ARTIFACTS")
+for artifact in squashfs rauc-bundle boot-script; do
+	grep -Fx "dev=<unset> args=build .#rock64.$artifact -o result-rock64-$artifact" "$log"
+done
+grep -Fx 'lima=shell frame-builder -- ./scripts/nix-with-build-config.sh build .#dp105f.chainload -o result-dp105f-chainload' "$log"
+grep -Fx 'dev=<unset> args=build .#dp105f.chainload -o result-dp105f-chainload --impure' "$log"
 grep -F './scripts/nix-with-build-config.sh build .#nixosConfigurations.bundle-test-vm' \
 	"$TEST_REPO/mise.toml"
 grep -F 'run = "./scripts/build.sh"' "$TEST_REPO/mise.toml"
 grep -F 'flag "--board <board>" help="Target board" required=#true' "$TEST_REPO/mise.toml"
-grep -F 'choices "rock64" "cm3"' "$TEST_REPO/mise.toml"
 if grep -R -F 'nix-with-build-config.sh' "$TEST_REPO/.mise/tasks/e2e" "$TEST_REPO/.mise/tasks/serial"; then
 	echo "excluded e2e or serial task unexpectedly uses local build policy" >&2
 	exit 1

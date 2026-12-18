@@ -1,0 +1,5 @@
+# Firmware blobs are staged locally from the owner's stock firmware and
+# are not committed; see README.md in this directory.
+*
+!.gitignore
+!README.md

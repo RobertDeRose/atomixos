@@ -29,7 +29,7 @@ let
   };
   preboot = builtins.head (
     builtins.match ''.*CONFIG_PREBOOT="([^"]*)".*'' (
-      lib.replaceStrings [ "\n" ] [ " " ] (import ../uboot-start-ums.nix)
+      lib.replaceStrings [ "\n" ] [ " " ] (import ../uboot-start-ums.nix { mmc = 0; })
     )
   );
 in

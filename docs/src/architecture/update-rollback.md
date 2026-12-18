@@ -31,7 +31,8 @@ sequenceDiagram
 
 ## Boot-Count Mechanism
 
-U-Boot keeps three variables in its environment, which is in SPI flash on ROCK64 and on the eMMC on the CM3:
+U-Boot keeps three variables in SPI flash on ROCK64 or in redundant environment copies in the boot gap
+on CM3 eMMC and [DP105F](../dp105f.md) microSD.
 
 | Variable      | Purpose                            | Example |
 |---------------|------------------------------------|---------|
@@ -91,6 +92,10 @@ The 44.7-second period is the hardware step that U-Boot's 44-second request roun
 affected, because the BootROM runs Maskrom before U-Boot and never starts the watchdog, and SPL does not start it
 either.
 
+On the DP105F, the chain-loaded U-Boot requests 20 seconds. At the nominal 100 MHz watchdog clock,
+the hardware rounds this up to 2^31 ticks (about 21.47 seconds). This is the window for Linux to
+take over after U-Boot's last feed.
+
 The ROCK64's U-Boot does not start a watchdog, so a ROCK64 boot that stalls before systemd still waits for a manual
 reset.
 
@@ -110,51 +115,54 @@ The boot command and `PREBOOT` are U-Boot's default `bootcmd` and `preboot` vari
 the whole environment on every boot. A saved environment keeps the `bootcmd` and `preboot` of the U-Boot that first
 saved it, so a newer U-Boot's defaults apply only once that environment is reset:
 
+- **DP105F** keeps both environment copies on microSD. Reflashing that card clears them.
 - **CM3:** flashing a new image clears the eMMC environment.
 - **ROCK64:** the environment is in SPI flash, which flashing the eMMC never touches. After flashing a newer U-Boot, run
   `env default bootcmd preboot; saveenv` at the U-Boot prompt to adopt its defaults.
 
 `/boot` is slot A's boot partition, which RAUC overwrites while slot B runs, and RAUC refuses to install to a mounted
-slot. So `/boot` is never mounted at runtime: its fstab entry is `noauto`, and only `first-boot.sh` mounts it,
-read-only, to read the fresh-flash `/boot/config.toml` seed, then unmounts it. It is not an automount, because every
-service started with `ProtectSystem=` would trigger it and could hold slot A mounted while an update runs.
+slot. Its fstab entry uses `noauto`. During initial provisioning `first-boot.sh` mounts it read-only to read
+`/boot/config.toml` and unmounts it. On DP105F, `wifi-seed.service` and `kiosk-seed.service`
+each use a private read-only mount for their own file and release it on exit.
+Automounting would let services with `ProtectSystem=` keep slot A mounted during updates.
 
 ## Health Check Details
 
-`os-verification.service` (`scripts/os-verification.sh`) runs on every boot and checks:
-
-1. **Services:** `dnsmasq` and `chronyd` are active, and `lan-gateway-apply.service` and
-   `provisioned-firewall-inbound.service` completed without failing.
-2. **WAN:** the `wan` interface exists and its networkd configuration has not failed. A missing WAN address only
-   warns, so an upstream outage does not roll back a working image.
-3. **LAN:** the `lan` interface has the provisioned LAN gateway address.
-4. **Required units:** every unit listed in `/data/config/health-required.json` is active.
-5. **Stability:** all of the above keep passing for 60 seconds, checked every 5 seconds, which catches restart loops.
-
-When everything passes, the service runs `rauc status mark-good`, which resets the slot's counter and commits it. It
-does this on every healthy boot, not only after an update, because U-Boot spends a try on every boot.
+On every boot after provisioning, `os-verification.service` checks the booted RAUC slot and runs the
+[service, network and application checks](../code-reference/scripts.md#os-verificationsh). It repeats them every
+5 seconds for 60 seconds. A failure leaves the slot unconfirmed. Success runs `rauc status mark-good`
+to restore the try counter, since U-Boot spends a try on every boot.
 
 ## First Boot Exception
 
-On a device's first boot, `first-boot.service` imports and validates the configuration, writes the sentinel
-`/data/.completed_first_boot`, and marks the slot good when RAUC is enabled. Every later boot uses the full health
-check.
+`first-boot.service` owns confirmation until it writes `/data/.completed_first_boot`. Recovery keeps
+an imported initial configuration when `/data/config/config.toml` exists. First boot reuses that file
+if valid, including after an activation failure. Otherwise it looks for a seed, then falls back to the
+bootstrap console. Gateways consult boot A only on a fresh flash. The [DP105F](../dp105f.md) can
+consult boot A on every incomplete first boot. The [frame seed rules](../dp105f.md#configure-wifi-and-the-dashboard)
+cover the required WiFi configuration and optional dashboard URL.
+
+All boards apply users, synchronize Quadlets and check required applications. With RAUC and
+[`onFirstBoot`](../code-reference/modules.md#os-verificationnix) enabled, the frame also runs the same
+sustained checks as on later boots, including required applications at every sample. WiFi association,
+a lease, a LAN adapter and dashboard reachability are optional.
+Only after all checks pass does first boot mark the slot good (when RAUC is enabled) and write
+the sentinel. Failure leaves provisioning eligible for retry.
 
 ## Watchdog Integration
 
 On the ROCK64, hardware watchdog enforcement is off by default and is turned on in `build.toml`, which also picks the
 watchdog device and timeouts; see [Watchdog Backend Selection](../reference/build-configuration.md#watchdog-backend-selection).
-On the CM3, enforcement is always on, because U-Boot starts the watchdog before every kernel (see
+On the CM3 and DP105F, enforcement is always on, because U-Boot starts the watchdog before every kernel (see
 [Boot stalls](#boot-stalls)); `build.toml` still sets its timeouts.
 
 Once stage-2 systemd starts, it is the only process that drives the watchdog. Its runtime timeout resets the board if
 systemd hangs, and its reboot timeout resets the board if a reboot hangs.
 
 If enforcement is on but no usable device exists, `watchdog-device-check.service` logs a warning and exits successfully.
-On the ROCK64, boot and update verification carry on, and RAUC state is not changed. On the CM3, the watchdog is already
-running, so a system whose systemd does not hold it is reset once the kernel stops feeding it. `os-verification`
-therefore also requires that systemd holds a watchdog device on the CM3; otherwise the slot is not confirmed, its tries
-run out, and it falls back like any other failed boot.
+On the ROCK64, boot and update verification continue without changing RAUC state. The CM3 and DP105F
+require systemd to hold the bootloader-started watchdog. Otherwise `os-verification` leaves the slot
+unconfirmed. Once the kernel stops feeding the watchdog, the board resets and uses another boot attempt.
 
 Watchdog resets feed the same boot counter as any other failed boot. U-Boot spends a try on every boot, and
 `os-verification` restores the counter only after a healthy boot, so any slot that resets three boots in a row, whether

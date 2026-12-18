@@ -1,9 +1,4 @@
-# OS verification service — post-update health check.
-# Validates device-local gateway services before committing the RAUC slot.
-#
-# Only runs AFTER the first boot (when /data/.completed_first_boot exists).
-# On first boot, first-boot.service handles provisioning and marks the slot
-# good only when RAUC is enabled.
+# Slot verification after initial provisioning.
 {
   config,
   lib,
@@ -13,33 +8,36 @@
 
 let
   cfg = config.atomixos.rauc;
-  verificationScript = pkgs.writeShellScript "os-verification" (
-    builtins.readFile ../scripts/os-verification.sh
-  );
+  verification = import ../nix/verification.nix { inherit config lib pkgs; };
+  dependencies = [
+    "atomixos-apply-users.service"
+    "atomixos-config-recover.service"
+    "data.mount"
+    "provisioned-firewall-inbound.service"
+    "quadlet-sync.service"
+    "rauc.service"
+  ]
+  ++ verification.dependencies;
 in
 {
-  # ── os-verification.service ─────────────────────────────────────────────────
-
-  systemd.services.os-verification = lib.mkIf cfg.enable {
+  options.atomixos.verification = {
+    services = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Additional systemd units that must stay active during slot verification.";
+    };
+    onFirstBoot = lib.mkEnableOption "sustained slot verification during initial provisioning";
+    requireManagedWan = lib.mkEnableOption "verification that networkd manages the uplink";
+    lanApplyUnit = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "When set, check this unit and the configured LAN address at each sample.";
+    };
+  };
+  config.systemd.services.os-verification = lib.mkIf cfg.enable {
     description = "OS update verification - local health check";
-    after = [
-      "atomixos-apply-users.service"
-      "atomixos-config-recover.service"
-      "data.mount"
-      "lan-gateway-apply.service"
-      "provisioned-firewall-inbound.service"
-      "quadlet-sync.service"
-      "rauc.service"
-    ];
-    wants = [
-      "atomixos-apply-users.service"
-      "atomixos-config-recover.service"
-      "data.mount"
-      "lan-gateway-apply.service"
-      "provisioned-firewall-inbound.service"
-      "quadlet-sync.service"
-      "rauc.service"
-    ];
+    after = dependencies;
+    wants = dependencies;
     wantedBy = [ "multi-user.target" ];
 
     # Skip on first boot — first-boot.service handles slot confirmation.
@@ -47,27 +45,15 @@ in
     unitConfig.ConditionPathExists = "/data/.completed_first_boot";
     unitConfig.RequiresMountsFor = [ "/data" ];
 
-    environment = {
-      ATOMIXOS_WAN_INTERFACE = config.atomixos.network.wanInterface or "wan";
-      ATOMIXOS_LAN_INTERFACE = config.atomixos.network.lanInterface or "lan";
-      # A bootloader-started watchdog must be held by systemd before the slot is confirmed.
-      ATOMIXOS_REQUIRE_WATCHDOG = if config.atomixos.watchdog.bootloaderStarted then "1" else "0";
-    };
-
-    path = [
+    inherit (verification) environment;
+    path = verification.path ++ [
       pkgs.rauc
-      pkgs.jq
-      pkgs.systemd
-      pkgs.iproute2
-      pkgs.coreutils
-      pkgs.gnugrep
-      pkgs.shadow
-      pkgs.util-linux
+      (import ../nix/provision-cli.nix { inherit pkgs; })
     ];
 
     serviceConfig = {
       Type = "oneshot";
-      ExecStart = verificationScript;
+      ExecStart = verification.script;
       RemainAfterExit = true;
 
       TimeoutStartSec = 180; # local service checks + sustained check

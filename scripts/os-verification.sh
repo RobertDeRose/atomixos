@@ -1,23 +1,21 @@
 #!/usr/bin/env bash
-# OS verification — post-update health-check service.
-# Validates device-local services before committing the RAUC slot as "good".
+# Check slot health and mark the slot good unless first boot passes --no-commit.
 set -euo pipefail
-
-# Dependencies (must be on PATH): rauc, jq, systemctl, ip
 
 SUSTAIN_DURATION="${ATOMIXOS_VERIFICATION_SUSTAIN_DURATION:-60}"
 CHECK_INTERVAL="${ATOMIXOS_VERIFICATION_CHECK_INTERVAL:-5}"
-HEALTH_REQUIRED_FILE="/data/config/health-required.json"
-LAN_SETTINGS_FILE="/data/config/lan-settings.json"
-RUNTIME_METADATA_FILE="/data/config/quadlet-runtime.json"
+CONFIG_ROOT="${ATOMIXOS_CONFIG_ROOT:-/data/config}"
+LAN_SETTINGS_FILE="$CONFIG_ROOT/lan-settings.json"
 LAN_DEFAULTS_FILE="${ATOMIXOS_LAN_DEFAULTS_FILE:-/etc/atomixos/lan-defaults.json}"
-APP_RUNTIME_USER="${ATOMIXOS_APP_RUNTIME_USER:-appsvc}"
 WAN_INTERFACE="${ATOMIXOS_WAN_INTERFACE:-wan}"
 LAN_INTERFACE="${ATOMIXOS_LAN_INTERFACE:-lan}"
 REQUIRE_WATCHDOG="${ATOMIXOS_REQUIRE_WATCHDOG:-0}"
+REQUIRE_MANAGED_WAN="${ATOMIXOS_REQUIRE_MANAGED_WAN:-0}"
+LAN_APPLY_UNIT="${ATOMIXOS_LAN_APPLY_UNIT:-}"
 
 log() { echo "[os-verification] $*" >&2; }
 
+# Same validated address and fallback as read_bootstrap_host in first-boot.sh.
 read_gateway_ip() {
 	if [ ! -f "$LAN_SETTINGS_FILE" ]; then
 		jq -er '.gateway_ip | select(type == "string" and length > 0)' "$LAN_DEFAULTS_FILE"
@@ -32,21 +30,7 @@ read_gateway_ip() {
 	' "$LAN_SETTINGS_FILE" 2>/dev/null || jq -er '.gateway_ip' "$LAN_DEFAULTS_FILE"
 }
 
-read_required_units() {
-	if [ ! -f "$HEALTH_REQUIRED_FILE" ]; then
-		return 0
-	fi
-	if ! jq -e 'type == "array"' "$HEALTH_REQUIRED_FILE" >/dev/null 2>&1; then
-		log "Invalid required unit manifest: $HEALTH_REQUIRED_FILE"
-		return 1
-	fi
-	if ! jq -e 'all(.[]; type == "string" and length > 0)' "$HEALTH_REQUIRED_FILE" >/dev/null 2>&1; then
-		log "Invalid required unit manifest: $HEALTH_REQUIRED_FILE"
-		return 1
-	fi
-	jq -r '.[]' "$HEALTH_REQUIRED_FILE"
-}
-
+# Keep the boot slot parser aligned with first-boot.sh.
 current_boot_slot() {
 	local arg
 	for arg in $(</proc/cmdline); do
@@ -60,38 +44,6 @@ current_boot_slot() {
 	return 1
 }
 
-# ── Step 1: Check if slot is already committed ──
-RAUC_STATUS_JSON="$(rauc status --output-format=json 2>/dev/null || true)"
-SLOT_STATUS=$(printf '%s\n' "$RAUC_STATUS_JSON" | jq -r '.booted // empty' 2>/dev/null || true)
-if [ -z "$SLOT_STATUS" ]; then
-	log "Could not determine RAUC slot status"
-	log "Refusing to mark slot good without a parseable RAUC status"
-	exit 1
-fi
-
-BOOT_GOOD=$(printf '%s\n' "$RAUC_STATUS_JSON" | jq -r '
-	.booted as $booted
-	| .slots[]
-	| to_entries[]
-	| select(.key == $booted)
-	| .value.boot_status // "unknown"
-' 2>/dev/null || true)
-# RAUC reports a slot good while U-Boot still has boot tries left for it, and
-# U-Boot uses one try on every boot. Mark the slot good after every healthy
-# boot, not only the first, so the tries are restored.
-if [ "$BOOT_GOOD" = "good" ]; then
-	log "Slot is good, running health checks to restore its boot tries..."
-else
-	log "Slot is pending confirmation, running health checks..."
-fi
-
-BOOT_SLOT="$(current_boot_slot || true)"
-if [ -z "$BOOT_SLOT" ]; then
-	log "Could not determine boot slot from /proc/cmdline"
-	exit 1
-fi
-
-# ── Step 2: System health checks ──
 check_service() {
 	local svc="$1"
 	if systemctl is-active --quiet "$svc" 2>/dev/null; then
@@ -101,6 +53,42 @@ check_service() {
 		log "  FAIL $svc is NOT active"
 		return 1
 	fi
+}
+
+# Populate BOOT_SLOT only when RAUC recognizes the booted slot.
+read_boot_slot() {
+	local rauc_json booted boot_status
+	rauc_json="$(rauc status --output-format=json 2>/dev/null || true)"
+	booted=$(printf '%s\n' "$rauc_json" | jq -r '.booted // empty' 2>/dev/null || true)
+	if [ -z "$booted" ]; then
+		log "Could not determine RAUC slot status"
+		log "Refusing to mark slot good without a parseable RAUC status"
+		exit 1
+	fi
+
+	boot_status=$(printf '%s\n' "$rauc_json" | jq -r '
+		.booted as $booted
+		| .slots[]
+		| to_entries[]
+		| select(.key == $booted)
+		| .value.boot_status // "unknown"
+	' 2>/dev/null || true)
+	# Even a good slot spends a try on every boot. Restore it after verification.
+	if [ "$boot_status" = "good" ]; then
+		log "Slot is good, running health checks to restore its boot tries..."
+	else
+		log "Slot is pending confirmation, running health checks..."
+	fi
+
+	BOOT_SLOT="$(current_boot_slot || true)"
+	if [ -z "$BOOT_SLOT" ]; then
+		log "Could not determine boot slot from /proc/cmdline"
+		exit 1
+	fi
+}
+
+interface_ipv4() {
+	ip -4 addr show "$1" 2>/dev/null | grep -oE 'inet [0-9.]+' | cut -d ' ' -f 2 || true
 }
 
 # A missing WAN interface or failed WAN configuration is an image regression:
@@ -114,11 +102,12 @@ check_wan_interface() {
 	fi
 	# networkctl columns: IDX LINK TYPE OPERATIONAL SETUP
 	read -r _ _ _ _ setup _ < <(networkctl list --no-legend --no-pager "$WAN_INTERFACE" 2>/dev/null) || true
-	if [ "$setup" = "failed" ]; then
-		log "  FAIL $WAN_INTERFACE (WAN) network configuration failed"
+	# An uplink that depends on networkd must be listed and managed.
+	if [[ $setup == failed || ($REQUIRE_MANAGED_WAN == 1 && (-z $setup || $setup == unmanaged)) ]]; then
+		log "  FAIL $WAN_INTERFACE (WAN) network configuration failed (setup: ${setup:-none})"
 		return 1
 	fi
-	ip_addr=$(ip -4 addr show "$WAN_INTERFACE" 2>/dev/null | grep -oP 'inet \K[\d.]+' || true)
+	ip_addr=$(interface_ipv4 "$WAN_INTERFACE")
 	if [ -n "$ip_addr" ]; then
 		log "  OK $WAN_INTERFACE has WAN address: $ip_addr"
 	else
@@ -130,7 +119,7 @@ check_wan_interface() {
 check_lan_gateway_ip() {
 	local expected_ip lan_ip
 	expected_ip="$(read_gateway_ip)"
-	lan_ip=$(ip -4 addr show "$LAN_INTERFACE" 2>/dev/null | grep -oP 'inet \K[\d.]+' || true)
+	lan_ip=$(interface_ipv4 "$LAN_INTERFACE")
 	if [ "$lan_ip" = "$expected_ip" ]; then
 		log "  OK $LAN_INTERFACE is $expected_ip"
 		return 0
@@ -158,52 +147,7 @@ check_apply_unit() {
 	return 1
 }
 
-check_required_units() {
-	local required_units="$1"
-	local required_unit service mode uid runtime_dir
-	while IFS= read -r required_unit; do
-		[ -n "$required_unit" ] || continue
-		service="${required_unit}.service"
-		mode="$(unit_mode "$service")"
-		if [ "$mode" = "rootless" ]; then
-			uid="$(id -u "$APP_RUNTIME_USER" 2>/dev/null || true)"
-			if [ -z "$uid" ]; then
-				log "  FAIL $service rootless user $APP_RUNTIME_USER does not exist"
-				return 1
-			fi
-			runtime_dir="/run/user/$uid"
-			if runuser -u "$APP_RUNTIME_USER" -- env \
-				"XDG_RUNTIME_DIR=$runtime_dir" \
-				"DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime_dir/bus" \
-				systemctl --user is-active --quiet "$service" 2>/dev/null; then
-				log "  OK $service is active ($mode)"
-			else
-				log "  FAIL $service is NOT active ($mode)"
-				return 1
-			fi
-		elif systemctl is-active --quiet "$service" 2>/dev/null; then
-			log "  OK $service is active ($mode)"
-		else
-			log "  FAIL $service is NOT active ($mode)"
-			return 1
-		fi
-	done <<<"$required_units"
-}
-
-unit_mode() {
-	local service="$1"
-	if [ ! -f "$RUNTIME_METADATA_FILE" ]; then
-		printf '%s\n' rootful
-		return 0
-	fi
-	jq -r --arg service "$service" '
-		(.units // [])
-		| map(select(.service == $service))
-		| .[0].mode // "rootful"
-	' "$RUNTIME_METADATA_FILE" 2>/dev/null || printf '%s\n' rootful
-}
-
-# On boards whose U-Boot starts the watchdog (CM3), the kernel stops feeding it at
+# On boards whose U-Boot starts the watchdog, the kernel stops feeding it at
 # watchdog.open_timeout. If systemd does not hold it, the board resets minutes after
 # this check passes, so confirming the slot would reset forever instead of falling back.
 check_watchdog_held() {
@@ -223,52 +167,53 @@ check_watchdog_held() {
 }
 
 run_health_checks() {
-	local required_units="$1"
-	local system_ok=true
-
-	check_service "dnsmasq.service" || system_ok=false
-	check_service "chronyd.service" || system_ok=false
-	check_apply_unit "lan-gateway-apply.service" || system_ok=false
+	local system_ok=true service
+	for service in "${services[@]}"; do
+		check_service "$service" || system_ok=false
+	done
+	if [[ -n $LAN_APPLY_UNIT ]]; then
+		check_apply_unit "$LAN_APPLY_UNIT" || system_ok=false
+		check_lan_gateway_ip || system_ok=false
+	fi
 	check_apply_unit "provisioned-firewall-inbound.service" || system_ok=false
 	check_wan_interface || system_ok=false
-	check_lan_gateway_ip || system_ok=false
-	check_required_units "$required_units" || system_ok=false
+	first-boot-provision check-health "$CONFIG_ROOT" || system_ok=false
 	check_watchdog_held || system_ok=false
 
 	[ "$system_ok" = "true" ]
 }
 
-log "Checking system services..."
-REQUIRED_UNITS="$(read_required_units)"
+read -ra services <<<"${ATOMIXOS_VERIFY_SERVICES?Missing verification services}"
+case "${1:-}" in
+--no-commit) ;;
+"") read_boot_slot ;;
+*)
+	log "Unknown argument: $1"
+	exit 1
+	;;
+esac
 
-if ! run_health_checks "$REQUIRED_UNITS"; then
+log "Checking system services..."
+if ! run_health_checks; then
 	log "FAIL: System health checks failed"
 	exit 1
 fi
 
 log "System health checks passed"
-
-# ── Step 3: Sustained health check (60s) ──
 log "Starting sustained health check (${SUSTAIN_DURATION}s)..."
-
 ELAPSED=0
 while [ "$ELAPSED" -lt "$SUSTAIN_DURATION" ]; do
 	sleep "$CHECK_INTERVAL"
 	ELAPSED=$((ELAPSED + CHECK_INTERVAL))
-
-	if ! run_health_checks "$REQUIRED_UNITS"; then
+	if ! run_health_checks; then
 		log "FAIL: System health regressed during sustained check"
 		exit 1
 	fi
 done
-
 log "Sustained health check passed (${SUSTAIN_DURATION}s)"
 
-# ── Step 4: Commit the slot ──
-BOOT_SLOT="$(current_boot_slot || true)"
-if [ -z "$BOOT_SLOT" ]; then
-	log "Could not determine boot slot from /proc/cmdline"
-	exit 1
+if [[ ${1:-} == --no-commit ]]; then
+	exit 0
 fi
 
 log "All checks passed, marking slot as good: $BOOT_SLOT"

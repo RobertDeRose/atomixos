@@ -791,4 +791,5 @@ let
 in
 {
   inherit optionalKernelConfig baseKernelConfig rockchipKernelConfig;
+  rockchip = baseKernelConfig // optionalKernelConfig // rockchipKernelConfig;
 }

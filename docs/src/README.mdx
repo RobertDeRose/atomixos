@@ -48,15 +48,15 @@ appliance that you can update remotely without fear of bricking it:
 
 | Area              | Supported today                                                                                     |
 |-------------------|-----------------------------------------------------------------------------------------------------|
-| Hardware          | Rock64 (RK3328) and [Radxa CM3 IO](cm3.md) (RK3566), both aarch64 and booting from eMMC             |
+| Hardware          | Rock64 (RK3328) and [Radxa CM3 IO](cm3.md) (RK3566), both aarch64 and booting from eMMC; experimental [DP105F frame](dp105f.md) (RK3326, microSD, local builds only) |
 | Testing           | NixOS VM tests for updates, rollback, provisioning, networking, and logging; QEMU development VM    |
-| Hardware watchdog | Opt-in on Rock64 (SoC or external SOM watchdog); always on for the CM3, from U-Boot through systemd |
+| Hardware watchdog | Opt-in on Rock64 (SoC or external SOM watchdog), always on from U-Boot through systemd on CM3 and DP105F |
 | Remote management | Optional Nixstasis enrollment, plus key-only SSH that is off on the WAN side unless provisioned     |
 | Updates           | Full-image RAUC bundles, polled from an update server; hawkBit is not supported                     |
 | Applications      | Podman Quadlets from `config.toml`; image provenance, registry auth, and rollout approval are yours |
 
-AtomixOS configures no wireless interface; the Rock64 kernel is built without Wi-Fi and Bluetooth. New boards are
-added one at a time.
+Rock64 and CM3 gateways use Ethernet and omit WiFi and Bluetooth from their kernels.
+The experimental [DP105F frame](dp105f.md) uses its RK915 WiFi adapter as its only uplink.
 
 ## Where to start
 

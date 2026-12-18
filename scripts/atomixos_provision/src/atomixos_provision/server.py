@@ -230,7 +230,7 @@ def sync_quadlet(config_root: Path, quadlet_dir: Path, rootless_dir: Path | None
 @cli.command("check-health")
 @click.argument("config_root", type=click.Path(path_type=Path))
 def check_health(config_root: Path) -> None:
-    """Check required provisioned services from health-required.json."""
+    """Checks required services against the active provisioning policy."""
     from atomixos_provision.activation import check_required_services
 
     failures = check_required_services(config_root)

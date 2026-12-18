@@ -15,10 +15,10 @@ are in [Runtime Boundaries](runtime-boundaries.md).
 
 ## Provisioning Flow
 
-Provisioning imports exactly one operator configuration into `/data/config/`. `first-boot.service` looks for it in this
-order:
+Provisioning imports one operator configuration into `/data/config/`. When resuming, `first-boot.service` first
+checks for a valid configuration there. If it needs a new configuration, it searches in this order:
 
-1. `/boot/config.toml`, only on a fresh flash.
+1. `/boot/config.toml` on a fresh flash. See [first-boot exceptions](architecture/update-rollback.md#first-boot-exception).
 2. A `config.toml` on a USB stick.
 3. Otherwise, the socket-activated bootstrap console, where you upload a `config.toml` or a compressed config bundle.
 

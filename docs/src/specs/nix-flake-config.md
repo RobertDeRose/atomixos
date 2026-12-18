@@ -7,7 +7,7 @@ Acceptance contract for the system configurations and artifacts the flake produc
 
 ### Flake defines the Rock64 NixOS configuration
 
-`nixosConfigurations.rock64` targets `aarch64-linux` (RK3328) and includes every service module: systemd, OpenSSH,
+`nixosConfigurations.rock64` targets `aarch64-linux` (RK3328) and includes the gateway services, including OpenSSH,
 chrony, dnsmasq, RAUC, nftables, the watchdog integration, and the health-check and update services.
 
 #### Scenario: Rock64 system evaluates cleanly
@@ -25,6 +25,22 @@ upstream kernel, and RAUC compatible `radxa-cm3-io`.
 
 - Given `checks.<system>.cm3-board` is built
 - Then the CM3 storage paths, RAUC slots, and resolved U-Boot environment settings agree with `fw_env.config`
+
+### Flake defines the DP105F kiosk
+
+`nixosConfigurations.dp105f` targets RK3326 with a microSD system disk and an independent eMMC chain-loader.
+
+#### Scenario: DP105F board wiring agrees
+
+- When `checks.aarch64-linux.dp105f-board` runs
+- Then the Linux device tree, kernel, RK915 module, kiosk services and redundant MMC settings agree
+- And the system selects the kiosk role with no gateway DHCP server
+
+#### Scenario: Frame build inputs stay separate
+
+- Given the [required files](../dp105f.md#build-the-two-images) for the microSD image
+- Then the board package builds an SD image and a signed `pastigio-frame156` bundle without `boot.img`
+- And `dp105f.chainload` separately wraps U-Boot with stock resources without requiring WiFi firmware
 
 ### Produces the squashfs rootfs image
 

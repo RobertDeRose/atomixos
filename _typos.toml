@@ -1,5 +1,13 @@
 [default]
-extend-ignore-re = ["[0-9a-f]{7,40}"]
+extend-ignore-re = [
+  "[0-9a-f]{7,40}",
+  # Beads assigns opaque IDs. The commit-msg hook validates their format.
+  "(?m)^Beads: atomixos-[a-z0-9.-]+(, atomixos-[a-z0-9.-]+)*$",
+]
+
+[default.extend-identifiers]
+# Linux kernel macro for module parameter descriptions.
+MODULE_PARM_DESC = "MODULE_PARM_DESC"
 
 [default.extend-words]
 # nftables input interface shorthand — not a typo of "if"
@@ -7,6 +15,8 @@ iif = "iif"
 # Linux kernel config options (Chrome OS, Heterogeneous System Architecture)
 CROS = "CROS"
 HSA = "HSA"
+# Ambient light sensor acronym used in the DP105F device tree.
+ALS = "ALS"
 # Cockpit storage module package name
 storaged = "storaged"
 # Device product naming used in local tutorial examples.

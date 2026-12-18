@@ -1,11 +1,10 @@
-# Build a board-specific flashable eMMC disk image.
-# Contains: GPT partition table, U-Boot, boot slot A (kernel + DTB + initrd +
-# boot.scr), rootfs slot A (squashfs), and first-boot-created slot B + /data
-# partitions.
+# Assemble the factory GPT, boot A, root A and optional Rockchip loaders.
+# GPT and slot A are shared. A null imageBootloader leaves raw loader offsets unused
+# for boards that start from firmware on a different device.
 {
   stdenv,
   util-linux,
-  uboot,
+  imageBootloader,
   buildConfiguration,
   board ? nixosConfig.atomixos.board,
   nixosConfig,
@@ -32,7 +31,7 @@ let
       substitute $src $out \
         --replace-fail "@squashfs@" "${squashfsImage}" \
         --replace-fail "@bootPartition@" "${bootPartition}" \
-        --replace-fail "@uboot@" "${uboot}" \
+        --replace-fail "@imageBootloader@" "${if imageBootloader == null then "" else imageBootloader}" \
         --replace-fail "@imageName@" "${imageName}" \
         --replace-fail "@bootStartMiB@" "${toString partitionLayout.boot.startMiB}" \
         --replace-fail "@bootSizeMiB@" "${toString partitionLayout.boot.sizeMiB}" \

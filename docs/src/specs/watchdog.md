@@ -10,8 +10,8 @@ Acceptance contract for hardware watchdog enforcement. The settings are in
 
 The onboard SoC watchdog and, on Rock64, the external UCC2946 path are available. On Rock64, systemd watchdog manager
 settings are set only when `watchdog.enable_hardware = true` in build policy (`atomixos.watchdog.enableHardware`). The
-committed `build.toml` leaves enforcement off. The CM3 is the exception: see
-[Boot stalls reset the CM3](#boot-stalls-reset-the-cm3).
+committed `build.toml` leaves enforcement off. CM3 and DP105F enable [bootloader handoff](#boot-stalls-reset-the-cm3-and-dp105f)
+independently of this setting.
 
 #### Scenario: Default image leaves the watchdog unset
 
@@ -41,7 +41,7 @@ device support, so check the programmed value on the target board.
 `watchdog.backend = "internal"` exposes the onboard Synopsys DesignWare watchdog as `/dev/watchdog-internal`.
 `watchdog.backend = "external"` exposes the Rock64 external SOM watchdog as `/dev/watchdog-external`; its device-tree
 overlay is included only when both the external backend and enforcement are selected, so a disabled build never arms
-the external hardware. The CM3 always uses its internal watchdog. Systemd is the only watchdog owner; no userspace
+the external hardware. CM3 and DP105F always use their internal watchdogs. Systemd is the only watchdog owner; no userspace
 `i2cset` kicker is used. The hardware behind each backend is described in
 [Watchdog Backend Selection](../reference/build-configuration.md#watchdog-backend-selection).
 
@@ -52,10 +52,11 @@ the external hardware. The CM3 always uses its internal watchdog. Systemd is the
 - Then the build warns that the CM3 IO Board has no external watchdog
 - And systemd uses `/dev/watchdog-internal`
 
-### Boot stalls reset the CM3
+### Boot stalls reset the CM3 and DP105F
 
 The CM3 U-Boot starts the RK3566 watchdog before every kernel and feeds it whenever U-Boot is running, including at the
-prompt and during `ums`. Its 44-second request rounds up to the 44.7-second hardware period. The board module sets
+prompt and during `ums`. Its 44-second request rounds up to the 44.7-second hardware period. The chain-loaded DP105F U-Boot
+requests 20 seconds (about 21.47 seconds at 100 MHz). Both board modules set
 `atomixos.watchdog.bootloaderStarted`, which:
 
 1. adds `watchdog.open_timeout=180` (`atomixos.watchdog.openTimeoutSec`) to the kernel command line, so the kernel feeds
@@ -88,14 +89,21 @@ longer than the slowest first-boot initrd, which creates slot B and formats `/da
 - Then PID 1 holds `/dev/watchdog-internal` with `RuntimeWatchdogSec` and `RebootWatchdogSec` from build policy
 - And the board is not reset
 
+#### Scenario: The DP105F confirms only after watchdog handoff
+
+- Given the chain-loaded U-Boot starts the internal watchdog
+- When a verification sample finds no watchdog held by PID 1
+- Then neither initial confirmation nor update confirmation may mark the slot good
+- And a stalled boot consumes a try when the watchdog resets the frame
+
 Rock64's U-Boot does not start a watchdog, and Rock64 kernels carry no `watchdog.open_timeout`.
 
 ### Missing hardware fails open with a warning
 
 When enforcement is enabled but systemd holds no usable watchdog device, `watchdog-device-check.service` logs a warning
 and exits successfully. On Rock64, boot continues; a missing watchdog alone does not fail update verification or change
-RAUC slot state. On the CM3, U-Boot has already started the watchdog, so a system whose systemd does not hold it is
-reset once the kernel stops feeding it, and its slot falls back like any other failed boot.
+RAUC slot state. On CM3 and DP105F, U-Boot has already started the watchdog. If systemd fails to take
+over, verification leaves the slot unconfirmed and the board resets once the kernel stops feeding it.
 
 #### Scenario: Enabled policy has no watchdog device
 
