@@ -46,6 +46,10 @@ if [ -z "$IMAGE_PATH" ]; then
 			fi
 			exit 1
 		fi
+		if [[ ${built[0]} == dp105f ]]; then
+			echo "ERROR: DP105F requires --board dp105f and an explicit microSD disk." >&2
+			exit 1
+		fi
 		BOARD=${built[0]}
 		echo "Using the only built board: $BOARD"
 	fi
@@ -334,10 +338,6 @@ select_linux_disk() {
 # Repeat the media check immediately before writing in case the disk changed.
 case "$BOARD" in
 dp105f)
-	if [[ -z ${usage_board:-} ]]; then
-		echo "ERROR: DP105F requires --board dp105f and an explicit microSD disk." >&2
-		exit 1
-	fi
 	if [[ $loader != 00000000 ]]; then
 		echo "ERROR: expected a DP105F microSD image without a raw bootloader." >&2
 		exit 1
@@ -366,8 +366,6 @@ dp105f)
 	;;
 esac
 
-verify_flash_target
-
 # On macOS, use the raw device for much faster writes
 RAW_DISK="$DISK"
 if [ "$OS" = "Darwin" ]; then
@@ -395,7 +393,7 @@ if [ "$OS" = "Darwin" ]; then
 	fi
 else
 	# Linux: check block device exists
-	if [ ! -b "$DISK" ]; then
+	if ! test -b "$DISK"; then
 		echo "ERROR: Not a block device: $DISK"
 		exit 1
 	fi
@@ -418,6 +416,7 @@ else
 		exit 1
 	fi
 fi
+verify_flash_target
 
 # ── Show info and confirm ─────────────────────────────────────────────────────
 

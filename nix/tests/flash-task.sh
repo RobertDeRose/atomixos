@@ -38,6 +38,8 @@ case "$tool $*" in
   'diskutil unmountDisk '*) exit "${UNMOUNT_STATUS:-0}" ;;
   'cat /sys/class/block/mmcblk91/device/type') echo "${CARD_TYPE:-MMC}" ;;
   'cat '*) exec "$REAL_CAT" "$@" ;;
+  'lsblk -ndo TYPE '*) echo "${DISK_TYPE:-disk}" ;;
+  'lsblk -nlpo MOUNTPOINT '* | 'lsblk -nlpo FSTYPE '*) ;;
   'lsblk -nrpo NAME,PARTLABEL /dev/mmcblk91') echo "/dev/mmcblk91p1 ${PARTLABEL:-boot}" ;;
   'diskutil eject '* | 'sync ' | 'sudo dd '* | 'dd '*) ;;
   *) exit 1 ;;
@@ -47,6 +49,14 @@ EOF
 	for tool in uname diskutil sudo dd sync lsblk cat; do
 		ln -s mock-device "$fake_bin/$tool"
 	done
+	# The Linux cases use synthetic whole disks, even on Darwin builders.
+	test() {
+		if [[ "$*" == "-b /dev/mmcblk91" || "$*" == "-b /dev/sdz" ]]; then
+			return 0
+		fi
+		builtin test "$@"
+	}
+	export -f test
 	export usage_yes=true
 	run_flash() {
 		: >devices.log
@@ -72,6 +82,8 @@ EOF
 	SECOND_DISK=1 refuse_flash 'requires an explicit microSD disk' dp105f ''
 	refuse_flash 'USB recovery' dp105f /dev/disk91
 	PROTOCOL='' refuse_flash 'USB recovery' dp105f /dev/disk91
+	HOST_OS=Linux refuse_flash 'Not a block device' cm3 /dev/mistyped
+	HOST_OS=Linux DISK_TYPE=part refuse_flash 'Not a whole disk' cm3 /dev/sdz
 	HOST_OS=Linux refuse_flash 'USB recovery' dp105f /dev/sdz
 	HOST_OS=Linux refuse_flash 'type SD' dp105f /dev/mmcblk91
 	HOST_OS=Linux CARD_TYPE=SD refuse_flash 'stock eMMC partitions' dp105f /dev/mmcblk91
@@ -120,8 +132,11 @@ EOF
 	grep -F 'sudo dd if=.gcroots/cm3/current/image/atomixos-cm3-26.05.img of=/dev/rdisk91 ' devices.log
 	mv .gcroots/cm3 cm3-only
 	mv .gcroots/rock64 rock64-only
+	# A sole frame build must be rejected before reading even a malformed header.
+	printf 'invalid' >"$sd_image"
 	refuse_flash 'requires --board dp105f' '' ''
 	refuse_flash 'requires --board dp105f' '' /dev/disk91
+	test ! -s devices.log
 	mv .gcroots/dp105f dp105f-only
 	mv rock64-only .gcroots/rock64
 	run_flash '' ''

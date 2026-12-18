@@ -53,7 +53,7 @@ Git rejects merges that require a merge commit.
 | `hk.pkl`                            | Defines the shared check/fix/pre-commit/commit-msg step map.                 |
 | `.config/rumdl.toml`                | Configures Markdown linting and deterministic fixes.                         |
 | `.editorconfig`                     | Keeps editor output on UTF-8, LF, final newlines, and no trailing spaces.    |
-| `_typos.toml`                       | Ignores hash-like identifiers while retaining typo checks elsewhere.         |
+| `_typos.toml`                       | Ignores hash-like identifiers and AtomixOS IDs in `Beads:` commit footers.   |
 | `contextlint.config.json`           | Checks documentation links, anchors, and image targets.                      |
 | `docs/package.json`                 | Pins the Docusaurus site dependencies; `pnpm-lock.yaml` locks them.          |
 | `docs/pnpm-workspace.yaml`          | Sets pnpm overrides and which dependency build scripts may run.              |
