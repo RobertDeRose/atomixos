@@ -38,12 +38,12 @@ Copies `boot.vfat` and `rootfs.squashfs`, writes `manifest.raucm`, and signs wit
 
 Assembles the flashable disk image. Called by `nix/image.nix`.
 
-| Input             | Description                        |
-|-------------------|------------------------------------|
-| `@bootPartition@` | Shared boot-slot filesystem        |
-| `@squashfs@`      | Squashfs image                     |
-| `@uboot@`         | U-Boot package or empty for DP105F |
-| `@imageName@`     | Output filename                    |
+| Input               | Description                        |
+|---------------------|------------------------------------|
+| `@bootPartition@`   | Shared boot-slot filesystem        |
+| `@squashfs@`        | Squashfs image                     |
+| `@imageBootloader@` | U-Boot package or empty for DP105F |
+| `@imageName@`       | Output filename                    |
 
 Creates a sparse image with the shared GPT layout, `boot.vfat` in `boot-a` and squashfs in `rootfs-a`.
 Gateways also receive `idbloader.img` at sector 64 and `u-boot.itb` at sector 16384. The DP105F leaves

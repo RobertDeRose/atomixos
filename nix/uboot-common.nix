@@ -1,6 +1,7 @@
-# Shared A/B slot selection, mass-storage recovery and filesystem support.
+# Shared A/B slot selection, mass-storage recovery and FAT writes with EFI disabled.
 { mmc }:
 ''
+  # PREBOOT and boot.cmd persist changes to START_UMS across resets.
   CONFIG_CMD_SAVEENV=y
   CONFIG_ENV_IS_NOWHERE=n
   CONFIG_EFI_LOADER=n
@@ -18,6 +19,8 @@
   CONFIG_CMD_USB_MASS_STORAGE=y
   CONFIG_USB_FUNCTION_MASS_STORAGE=y
   CONFIG_CMD_UMS_ABORT_KEYED=n
+  CONFIG_CMD_ROCKUSB=n
+  CONFIG_USB_FUNCTION_ROCKUSB=n
   CONFIG_CMD_FASTBOOT=n
   CONFIG_USB_FUNCTION_FASTBOOT=n
   CONFIG_CMD_USB_SDP=n

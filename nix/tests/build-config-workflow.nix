@@ -13,10 +13,10 @@ let
     printf root >"$out/rootfs.squashfs"
   '';
   imageFor =
-    board: uboot:
+    board: imageBootloader:
     let
       image = pkgs.callPackage ../image.nix {
-        inherit board uboot;
+        inherit board imageBootloader;
         bootPartition = payload;
         squashfsImage = payload;
         partitionLayout = pkgs.lib.recursiveUpdate (import ../partition-layout.nix) {

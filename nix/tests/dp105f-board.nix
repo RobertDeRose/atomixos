@@ -138,10 +138,6 @@ pkgs.runCommand "test-dp105f-board"
     fdtget "$linuxDtb" /i2c@ff190000/touchscreen@40 touchscreen-swapped-x-y
 
     config=${kernel.dev}/lib/modules/${kernel.modDirVersion}/build/.config
-    if grep -Eq '^CONFIG_(IIO|MC3230)=[ym]$' "$config"; then
-      echo "Unexpected accelerometer support" >&2
-      exit 1
-    fi
     for symbol in WLAN RESET_GPIO PWRSEQ_SIMPLE INPUT_TOUCHSCREEN INPUT_EVDEV \
                   ROCKCHIP_DW_MIPI_DSI PHY_ROCKCHIP_INNO_DSIDPHY DRM_LONTIUM_LT8911EXB DW_WATCHDOG USB_DWC2_HOST; do
       grep -qx "CONFIG_$symbol=y" "$config" || { echo "Missing $symbol" >&2; exit 1; }

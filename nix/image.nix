@@ -1,10 +1,10 @@
 # Assemble the factory GPT, boot A, root A and optional Rockchip loaders.
-# GPT and slot A are shared. A null U-Boot leaves raw loader offsets unused
+# GPT and slot A are shared. A null imageBootloader leaves raw loader offsets unused
 # for boards that start from firmware on a different device.
 {
   stdenv,
   util-linux,
-  uboot,
+  imageBootloader,
   buildConfiguration,
   board ? nixosConfig.atomixos.board,
   nixosConfig,
@@ -31,7 +31,7 @@ let
       substitute $src $out \
         --replace-fail "@squashfs@" "${squashfsImage}" \
         --replace-fail "@bootPartition@" "${bootPartition}" \
-        --replace-fail "@uboot@" "${if uboot == null then "" else uboot}" \
+        --replace-fail "@imageBootloader@" "${if imageBootloader == null then "" else imageBootloader}" \
         --replace-fail "@imageName@" "${imageName}" \
         --replace-fail "@bootStartMiB@" "${toString partitionLayout.boot.startMiB}" \
         --replace-fail "@bootSizeMiB@" "${toString partitionLayout.boot.sizeMiB}" \

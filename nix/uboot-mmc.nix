@@ -1,5 +1,5 @@
-# Redundant MMC environment for Linux and U-Boot, single-disk bootflow,
-# USB gadget restrictions and the DesignWare watchdog on CM3 and DP105F.
+# Redundant MMC environment for Linux and U-Boot, single-disk bootflow
+# and the DesignWare watchdog on CM3 and DP105F.
 let
   offset = "0x3F8000";
   redundant = "0x3F0000";
@@ -30,9 +30,6 @@ in
       CONFIG_CMD_BOOTMETH=y
       CONFIG_CMD_BOOTFLOW=y
       CONFIG_BOOTCOMMAND="setenv boot_targets mmc${toString mmc}; bootmeth order rauc; bootflow scan -b; reset"
-
-      CONFIG_CMD_ROCKUSB=n
-      CONFIG_USB_FUNCTION_ROCKUSB=n
 
       CONFIG_WDT=y
       CONFIG_CMD_WDT=y

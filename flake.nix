@@ -209,8 +209,12 @@
               signingKeyPath = ./certs/dev.signing.key.pem;
             };
             image = pkgs.callPackage ./nix/image.nix {
-              inherit nixosConfig bootPartition partitionLayout;
-              uboot = imageBootloader;
+              inherit
+                nixosConfig
+                bootPartition
+                partitionLayout
+                imageBootloader
+                ;
               buildConfiguration = effectiveBuildConfig;
               squashfsImage = squashfs;
             };

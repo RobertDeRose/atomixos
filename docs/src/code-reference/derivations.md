@@ -164,13 +164,13 @@ Output: `$out/boot.scr` and a copy of the substituted `$out/boot.cmd`.
 Assembles a gateway eMMC or DP105F microSD image.
 
 ```nix
-{ stdenv, util-linux, uboot, buildConfiguration, board, nixosConfig,
+{ stdenv, util-linux, imageBootloader, buildConfiguration, board, nixosConfig,
   squashfsImage, bootPartition, partitionLayout }:
 ```
 
 | Parameter            | Source                               | Description                                                      |
 |----------------------|--------------------------------------|------------------------------------------------------------------|
-| `uboot`              | `.#<board>.uboot`                    | Gateway loaders, or `null` on DP105F to leave both offsets empty |
+| `imageBootloader`    | `.#<board>.uboot`                    | Gateway loaders, or `null` on DP105F to leave both offsets empty |
 | `buildConfiguration` | `lib.effectiveBuildConfiguration`    | Artifact suffix and audit sidecars                               |
 | `nixosConfig`        | `nixosConfigurations.<board>.config` | Provides the NixOS release series                                |
 | `squashfsImage`      | `.#<board>.squashfs`                 | Squashfs derivation output                                       |
