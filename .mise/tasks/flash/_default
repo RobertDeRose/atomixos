@@ -335,7 +335,6 @@ select_linux_disk() {
 }
 
 # Choose the allowed image layout, target discovery and media check together.
-# Repeat the media check immediately before writing in case the disk changed.
 case "$BOARD" in
 dp105f)
 	if [[ $loader != 00000000 ]]; then
@@ -392,7 +391,7 @@ if [ "$OS" = "Darwin" ]; then
 		exit 1
 	fi
 else
-	# Linux: check block device exists
+	# flash-task.sh overrides `test` to simulate Linux block devices.
 	if ! test -b "$DISK"; then
 		echo "ERROR: Not a block device: $DISK"
 		exit 1
@@ -461,6 +460,7 @@ elif reason=$(linux_disk_in_use "$DISK"); then
 	exit 1
 fi
 
+# Repeat the media check immediately before writing in case the disk changed.
 verify_flash_target
 
 # ── Flash ──────────────────────────────────────────────────────────────────────

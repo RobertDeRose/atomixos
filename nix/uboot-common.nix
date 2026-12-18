@@ -4,6 +4,7 @@
   # PREBOOT and boot.cmd persist changes to START_UMS across resets.
   CONFIG_CMD_SAVEENV=y
   CONFIG_ENV_IS_NOWHERE=n
+
   CONFIG_EFI_LOADER=n
   CONFIG_FAT_WRITE=y
 
